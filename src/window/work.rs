@@ -1,0 +1,310 @@
+//! Work of other processes the window waits for: converting, starting the wallpaper,
+//! looking for updates and getting them.
+
+use super::*;
+
+/// The search for a newer version, and getting it.
+#[derive(Default)]
+pub(super) struct News {
+    pub(super) work: Option<Arc<Work>>,
+    pub(super) found: Option<Version>,
+    /// The new program is in place; it starts when this window is closed.
+    pub(super) ready: bool,
+}
+
+/// A running conversion or download.
+#[derive(Default)]
+pub(super) struct Work {
+    pub(super) ended: AtomicBool,
+    pub(super) child: Mutex<Option<Child>>,
+    /// Share done and what is being done.
+    pub(super) state: Mutex<(f32, String)>,
+}
+
+impl Work {
+    pub(super) fn cancel(&self) {
+        self.ended.store(true, Relaxed);
+        if let Some(child) = self.child.lock().ok().as_mut().and_then(|c| c.as_mut()) {
+            let _ = child.kill();
+        }
+    }
+}
+
+impl App {
+    /// Converts what changed, then hands everything to the wallpaper process.
+    /// Until the last conversion is done the desktop stays as it is.
+    pub(super) fn apply(&mut self) {
+        if self.apply.is_some() || (self.wall().on && self.source().is_none()) {
+            return;
+        }
+        self.trouble = None;
+        // Unplugged screens come after these.
+        let walls = &self.s.walls[..self.screens.len()];
+        if walls.iter().all(|w| !w.on) {
+            let text = "Every screen is off. Switch one on, or press Quit in the menu of the tray icon to end the wallpaper.";
+            self.trouble = Some(text.into());
+            return self.show();
+        }
+        let lacks = |w: &Wall| w.on && w.path.as_os_str().is_empty();
+        if let Some(i) = walls.iter().position(lacks) {
+            self.now = i;
+            self.trouble = Some(format!("Screen {} has no picture yet. Choose one.", i + 1));
+            return self.show();
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let mut jobs = Vec::new();
+        let mut made = Vec::new();
+        for (i, wall) in walls.iter().enumerate() {
+            if !wall.on {
+                made.push(Made::off());
+                continue;
+            }
+            let from = self.origin(i);
+            let old = self
+                .s
+                .shown
+                .iter()
+                .find(|m| m.from == from && m.file.is_file());
+            made.push(old.cloned().unwrap_or_else(|| {
+                let file = settings::home().join(format!("wall-{}-{stamp}.lpw", i + 1));
+                let to = file.to_string_lossy().into_owned();
+                let mut args = vec![
+                    "convert".to_string(),
+                    wall.path.to_string_lossy().into_owned(),
+                    to,
+                ];
+                args.extend(wall.options(self.screens[i]));
+                jobs.push((i + 1, args));
+                Made { from, file }
+            }));
+        }
+        settings::keep_off(&mut made, &self.s.walls);
+        let work = Arc::new(Work::default());
+        if let Ok(mut state) = work.state.lock() {
+            state.1 = "Converting".into();
+        }
+        (self.apply, self.tool) = (Some(work.clone()), 0);
+        let (dim, screens) = (self.s.dim, self.screens.len());
+        std::thread::spawn(move || {
+            let result = std::fs::create_dir_all(settings::home())
+                .map_err(|e| format!("The settings folder cannot be created: {e}"))
+                .and_then(|()| convert(&work, &jobs, screens));
+            later(move |app| app.converted(result, made, dim, work));
+        });
+        self.show();
+    }
+
+    pub(super) fn converted(
+        &mut self,
+        result: std::result::Result<(), String>,
+        made: Vec<Made>,
+        dim: u32,
+        work: Arc<Work>,
+    ) {
+        if work.ended.load(Relaxed) || result.is_err() {
+            self.apply = None;
+            self.motion.wait = None;
+            self.trouble = result.err().filter(|_| !work.ended.load(Relaxed));
+            settings::clean(&self.s);
+            return self.show();
+        }
+        let before = (std::mem::replace(&mut self.s.shown, made), self.s.shown_dim);
+        self.s.shown_dim = dim;
+        if let Err(e) = self.s.save() {
+            (self.s.shown, self.s.shown_dim) = before;
+            self.apply = None;
+            self.motion.wait = None;
+            self.trouble = Some(format!("The settings cannot be saved: {e}"));
+            return self.show();
+        }
+        if let Ok(mut state) = work.state.lock() {
+            *state = (1.0, "Putting it on the desktop".into());
+        }
+        std::thread::spawn(|| {
+            let result = start();
+            later(|app| {
+                app.apply = None;
+                if let Err(e) = result {
+                    app.motion.wait = None;
+                    app.trouble = Some(e);
+                }
+                settings::clean(&app.s);
+                app.show();
+            });
+        });
+        self.show();
+    }
+
+    pub(super) fn tell(&self, text: &str, bad: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let found = self.news.found;
+        ui.set_news(if self.news.work.is_some() {
+            1
+        } else {
+            i32::from(found.is_some()) * 2
+        });
+        ui.set_news_version(found.map(update::name).unwrap_or_default().into());
+        ui.set_news_text(text.into());
+        ui.set_news_bad(bad);
+    }
+
+    /// The button: looks for a newer version, gets the one it found, or cancels.
+    pub(super) fn update(&mut self) {
+        if let Some(work) = self.news.work.take() {
+            work.cancel();
+            return self.tell("", false);
+        }
+        let work = Arc::new(Work::default());
+        self.news.work = Some(work.clone());
+        let Some(new) = self.news.found else {
+            self.tell("Asking GitHub…", false);
+            std::thread::spawn(move || {
+                let mut found = None;
+                let result = ask(&work, &["update", "check"], |line| {
+                    found = line.strip_prefix("latest ").and_then(update::version);
+                });
+                later(move |app| app.checked(result, found, &work));
+            });
+            return;
+        };
+        self.tell("Downloading…", false);
+        std::thread::spawn(move || {
+            let result = ask(&work, &["update", "get", &update::name(new)], |line| {
+                let (work, text) = (work.clone(), format!("Downloading, {line}"));
+                if line.ends_with('%') {
+                    later(move |app| {
+                        if app.works_on(&work) {
+                            app.tell(&text, false);
+                        }
+                    });
+                }
+            });
+            later(move |app| app.fetched(result, &work));
+        });
+    }
+
+    /// Not cancelled since.
+    pub(super) fn works_on(&self, work: &Arc<Work>) -> bool {
+        let now = self.news.work.as_ref();
+        now.is_some_and(|w| Arc::ptr_eq(w, work))
+    }
+
+    pub(super) fn checked(
+        &mut self,
+        result: std::result::Result<(), String>,
+        found: Option<Version>,
+        work: &Arc<Work>,
+    ) {
+        if !self.works_on(work) {
+            return;
+        }
+        self.news.work = None;
+        self.news.found = found.filter(|v| update::is_newer(*v));
+        match (result, self.news.found) {
+            (Err(e), _) => self.tell(&e, true),
+            (_, None) => self.tell("You have the newest version.", false),
+            _ => self.tell(
+                "A newer version is there. The window and the wallpaper start again with it, your settings stay.",
+                false,
+            ),
+        }
+    }
+
+    pub(super) fn fetched(&mut self, result: std::result::Result<(), String>, work: &Arc<Work>) {
+        if !self.works_on(work) {
+            return;
+        }
+        self.news.work = None;
+        // Started while it was downloading: that goes first.
+        if result.is_ok() && self.apply.is_some() {
+            return self.tell("Press Update again when converting is done.", false);
+        }
+        let result = result.and_then(|()| {
+            std::env::current_exe()
+                .and_then(|program| update::swap(&program))
+                .map_err(|e| format!("The program cannot be replaced, nothing was changed: {e}"))
+        });
+        if let Err(e) = result {
+            return self.tell(&e, true);
+        }
+        self.news.ready = true;
+        let _ = slint::quit_event_loop();
+    }
+}
+
+/// Runs this program for something and hands over what it says, line by line.
+fn ask(work: &Work, args: &[&str], mut hear: impl FnMut(&str)) -> std::result::Result<(), String> {
+    let mut child = program(args)
+        .and_then(|mut c| c.spawn())
+        .map_err(|e| e.to_string())?;
+    let (out, errors) = (child.stdout.take(), child.stderr.take());
+    if let Ok(mut c) = work.child.lock() {
+        *c = Some(child);
+    }
+    // Cancelled before there was something to end.
+    if work.ended.load(Relaxed) {
+        work.cancel();
+    }
+    let lines = out.into_iter().flat_map(|o| BufReader::new(o).lines());
+    lines.map_while(|l| l.ok()).for_each(|line| hear(&line));
+    let text = reason(errors);
+    let child = work.child.lock().ok().and_then(|mut c| c.take());
+    let good = child.is_some_and(|mut c| c.wait().is_ok_and(|s| s.success()));
+    if good { Ok(()) } else { Err(text) }
+}
+
+fn convert(
+    work: &Arc<Work>,
+    jobs: &[(usize, Vec<String>)],
+    screens: usize,
+) -> std::result::Result<(), String> {
+    for (n, (screen, args)) in jobs.iter().enumerate() {
+        let say = |percent: f32| {
+            if let Ok(mut state) = work.state.lock() {
+                let which = if screens > 1 {
+                    format!(" for screen {screen}")
+                } else {
+                    String::new()
+                };
+                *state = (
+                    (n as f32 + percent / 100.0) / jobs.len() as f32,
+                    format!("Converting{which}"),
+                );
+            }
+        };
+        say(0.0);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = ask(work, &args, |line| {
+            if let Some(percent) = line.strip_suffix(" %").and_then(|p| p.parse().ok()) {
+                say(percent);
+            }
+        });
+        if work.ended.load(Relaxed) {
+            return Ok(());
+        }
+        result?;
+    }
+    Ok(())
+}
+
+/// Starts the wallpaper process and waits until it draws.
+pub(super) fn start() -> std::result::Result<(), String> {
+    let mut child = program(&["start"])
+        .and_then(|mut c| c.spawn())
+        .map_err(|e| e.to_string())?;
+    let (out, errors) = (child.stdout.take(), child.stderr.take());
+    let mut lines = out
+        .into_iter()
+        .flat_map(|o| BufReader::new(o).lines())
+        .map_while(|l| l.ok());
+    match lines.find(|l| l.starts_with("ready") || l.starts_with("not ready")) {
+        Some(line) if line.starts_with("ready") => Ok(()),
+        Some(line) => Err(format!(
+            "The wallpaper cannot be shown yet, it keeps trying. {line}"
+        )),
+        None => Err(reason(errors)),
+    }
+}
