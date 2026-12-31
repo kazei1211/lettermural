@@ -1,8 +1,9 @@
 # Measures what the wallpaper costs: GPU and CPU time of it and of dwm.exe,
 # with runs without it in between. GPU load is converted to the highest clock,
 # because the plain percentage is relative to the current one.
-# Runs are separated by commas: "none,--kind part,none,--kind all"
-param([string]$Runs = 'none,--kind part,none,--kind all', [int]$Seconds = 9)
+# Runs are separated by commas: none, or all, part or still with an optional
+# number of frames per second. -Cover also draws where windows cover the screen.
+param([string]$Runs = 'none,part,none,all', [int]$Seconds = 9, [switch]$Cover)
 $exe = Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe'
 $temp = $env:TEMP
 $dwm = (Get-Process dwm | Select-Object -First 1).Id
@@ -29,11 +30,25 @@ function Read-Cpu($id) {
     [double](Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$id").PercentProcessorTime
 }
 
+# One made-up wallpaper per screen.
+function New-Files($kind, $fps) {
+    $i = 0
+    (& $exe screens | ForEach-Object {
+        $file = "$temp\lp-$kind-$fps-$i.lpw"; $i++
+        $size = $_.Split(' ')
+        & $exe sample $file $kind $size[0] $size[1] $fps
+        "`"$file`""
+    }) -join ' '
+}
+
 $header = $null
 foreach ($run in $Runs.Split(',')) {
     $p = $null
     if ($run -ne 'none') {
-        $p = Start-Process $exe -ArgumentList "--seconds $($Seconds + 16) $run" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$temp\lp.txt"
+        $kind, $fps = "$run 15".Split(' ')
+        $files = New-Files $kind @($fps)[0]
+        $more = if ($Cover) { '--ignore-cover' }
+        $p = Start-Process $exe -ArgumentList "play $files --seconds $($Seconds + 16) $more" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$temp\lp.txt"
         $null = $p.Handle
         Start-Sleep 6 # the card speeds up for about 4 s when a program starts using it
     }

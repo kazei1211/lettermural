@@ -1,13 +1,16 @@
-//! Made-up moving pictures for the prototype, as grids of (character, color).
+//! `letterpane sample`: made-up moving pictures as wallpaper files, to measure
+//! what playing costs.
 
-use crate::pack::Cell;
+use crate::glyphs::Set;
+use crate::pack::{Cell, Info, Writer};
+use std::path::Path;
 
 const RAMP: &[u8] = b" .:-=+*#%@";
-pub const WHITE: u8 = 1;
-pub const ACCENT: u8 = 2;
+const WHITE: u8 = 1;
+const ACCENT: u8 = 2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind {
+enum Kind {
     /// Every cell can change in every frame: the worst case.
     All,
     /// A ball crosses a still background: the usual case.
@@ -21,7 +24,7 @@ fn cell(light: f32, color: u8) -> Cell {
 }
 
 /// One frame of a loop, `t` from 0 to 1. The last frame leads into the first.
-pub fn frame(kind: Kind, cols: usize, rows: usize, t: f32) -> Vec<Cell> {
+fn frame(kind: Kind, cols: usize, rows: usize, t: f32) -> Vec<Cell> {
     let turn = t * std::f32::consts::TAU;
     let wave_time = if kind == Kind::All { turn } else { 0.0 };
     let (w, h) = (cols as f32, rows as f32 * 2.0); // cells are twice as tall as wide
@@ -50,33 +53,59 @@ pub fn frame(kind: Kind, cols: usize, rows: usize, t: f32) -> Vec<Cell> {
     out
 }
 
-/// Smallest box (left, top, right, bottom, in cells) around all differences.
-pub fn changed(old: &[Cell], new: &[Cell], cols: usize) -> Option<[usize; 4]> {
-    let mut found: Option<[usize; 4]> = None;
-    for (row, (a, b)) in old.chunks(cols).zip(new.chunks(cols)).enumerate() {
-        let Some(first) = a.iter().zip(b).position(|(a, b)| a != b) else {
-            continue;
-        };
-        let last = a.iter().zip(b).rposition(|(a, b)| a != b).unwrap_or(first);
-        let r = found.get_or_insert([first, row, last + 1, row + 1]);
-        *r = [r[0].min(first), r[1], r[2].max(last + 1), row + 1];
+pub const USAGE: &str = "letterpane sample TO.lpw all|part|still WIDTH HEIGHT [FPS]";
+
+pub fn run(
+    args: impl Iterator<Item = String>,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = args.collect();
+    let (to, kind, screen) = match args.as_slice() {
+        [to, kind, screen @ ..] if (2..=3).contains(&screen.len()) => (to, kind, screen),
+        _ => return Err(USAGE.into()),
+    };
+    let kind = match kind.as_str() {
+        "all" => Kind::All,
+        "part" => Kind::Part,
+        "still" => Kind::Still,
+        _ => return Err(USAGE.into()),
+    };
+    let size = |text: &str| {
+        text.parse::<usize>()
+            .ok()
+            .filter(|v| (64..=16384).contains(v))
+            .ok_or(USAGE)
+    };
+    let (cols, rows) = (
+        size(&screen[0])?.div_ceil(8),
+        size(&screen[1])?.div_ceil(16),
+    );
+    let fps = screen.get(2).map_or(Some(15), |t| {
+        t.parse().ok().filter(|f| (1..=60).contains(f))
+    });
+    let fps = fps.ok_or(USAGE)?;
+    let info = Info {
+        cell: (8, 16),
+        cols,
+        rows,
+        set: Set::Ascii,
+        fps,
+        frames: 0,
+    };
+    let mut palette = [[0xEA, 0xEE, 0xF0, 0xFF]; 256];
+    palette[0] = [0x0B, 0x0B, 0x0B, 0xFF];
+    palette[usize::from(ACCENT)] = [0x4F, 0x38, 0xF0, 0xFF];
+    let mut writer = Writer::new(Path::new(to), info, palette)?;
+    let count = if kind == Kind::Still { 1 } else { 60 };
+    for i in 0..count {
+        writer.add(&frame(kind, cols, rows, i as f32 / count as f32))?;
     }
-    found
+    writer.finish()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn changed_box_is_tight() {
-        let old = vec![[0, 0]; 10 * 5];
-        let mut new = old.clone();
-        assert_eq!(changed(&old, &new, 10), None);
-        new[2 * 10 + 7] = [1, 0];
-        new[3 * 10 + 4] = [0, 1];
-        assert_eq!(changed(&old, &new, 10), Some([4, 2, 8, 4]));
-    }
 
     #[test]
     fn frames_fit_the_atlas_and_loop() {
@@ -85,21 +114,8 @@ mod tests {
             assert_eq!(f.len(), 135 * 160);
             assert!(f.iter().all(|c| c[0] < 95 && (1..=2).contains(&c[1])));
         }
-        assert_eq!(
-            changed(
-                &frame(Kind::Still, 80, 24, 0.1),
-                &frame(Kind::Still, 80, 24, 0.6),
-                80
-            ),
-            None
-        );
-        assert!(
-            changed(
-                &frame(Kind::Part, 80, 24, 0.1),
-                &frame(Kind::Part, 80, 24, 0.6),
-                80
-            )
-            .is_some()
-        );
+        let at = |kind, t| frame(kind, 80, 24, t);
+        assert!(at(Kind::Still, 0.1) == at(Kind::Still, 0.6));
+        assert!(at(Kind::Part, 0.1) != at(Kind::Part, 0.6));
     }
 }

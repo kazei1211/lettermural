@@ -1,0 +1,567 @@
+//! `letterpane play`: shows wallpaper files behind the desktop icons, with a
+//! tray icon, and draws nothing while nobody can see it.
+
+use crate::desktop::{self, Screen};
+use crate::pack::Reader;
+use crate::render::{Gpu, Pane};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+pub const USAGE: &str = "letterpane play FILE.lpw... [--dim PERCENT] [--seconds N] [--ignore-cover]
+  One file per screen, the main screen first; the last file fills the other screens.";
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const OWNER: PCWSTR = w!("LetterpaneOwner");
+const PANE: PCWSTR = w!("LetterpanePane");
+const TRAY: u32 = WM_APP;
+const CHECK: Duration = Duration::from_millis(500);
+
+// Written by the window procedure, read by the loop; both on the same thread.
+static HAND: AtomicBool = AtomicBool::new(false);
+static LOCKED: AtomicBool = AtomicBool::new(false);
+static SCREEN_OFF: AtomicBool = AtomicBool::new(false);
+static CHANGED: AtomicBool = AtomicBool::new(false);
+static NO_ICON: AtomicBool = AtomicBool::new(true);
+static QUIT: AtomicBool = AtomicBool::new(false);
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Debug, PartialEq)]
+struct Order {
+    files: Vec<PathBuf>,
+    dim: u32,
+    seconds: Option<u64>,
+    ignore_cover: bool,
+}
+
+fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
+    let mut o = Order {
+        files: Vec::new(),
+        dim: 15,
+        seconds: None,
+        ignore_cover: false,
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dim" => o.dim = args.next()?.parse().ok().filter(|d| *d <= 90)?,
+            "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
+            "--ignore-cover" => o.ignore_cover = true,
+            _ if arg.starts_with("--") => return None,
+            _ => o.files.push(arg.into()),
+        }
+    }
+    (!o.files.is_empty()).then_some(o)
+}
+
+/// Not `println!`: that ends the program when nobody reads the output any more.
+fn say(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+unsafe extern "system" fn pane_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+unsafe extern "system" fn owner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        TRAY => {
+            let event = l.0 as u32 & 0xFFFF;
+            if [WM_CONTEXTMENU, NIN_SELECT, NIN_SELECT | 1].contains(&event) {
+                // The anchor of the icon, in two signed halves.
+                menu(h, w.0 as i16 as i32, (w.0 >> 16) as i16 as i32);
+            }
+        }
+        WM_WTSSESSION_CHANGE => {
+            match w.0 as u32 {
+                WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    LOCKED.store(true, Relaxed)
+                }
+                WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                    LOCKED.store(false, Relaxed)
+                }
+                _ => {}
+            }
+            CHANGED.store(true, Relaxed);
+        }
+        WM_POWERBROADCAST => {
+            if w.0 as u32 == PBT_POWERSETTINGCHANGE && l.0 != 0 {
+                // Only one setting is registered; 0 is off, 1 on, 2 dimmed.
+                let setting = unsafe { &*(l.0 as *const POWERBROADCAST_SETTING) };
+                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    SCREEN_OFF.store(setting.Data[0] == 0, Relaxed);
+                }
+            }
+            return LRESULT(1);
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => CHANGED.store(true, Relaxed),
+        WM_CLOSE => QUIT.store(true, Relaxed),
+        _ if m != 0 && m == TASKBAR_CREATED.load(Relaxed) => {
+            NO_ICON.store(true, Relaxed);
+            CHANGED.store(true, Relaxed);
+        }
+        _ => return unsafe { DefWindowProcW(h, m, w, l) },
+    }
+    LRESULT(0)
+}
+
+// shortcut: the wallpaper stands still while the menu is open; give the menu its
+// own thread if that ever bothers someone.
+fn menu(owner: HWND, x: i32, y: i32) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let paused = HAND.load(Relaxed);
+        let mark = if paused { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | mark, 1, w!("&Pause"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, 2, w!("&Quit"));
+        // Without these two the menu stays open after a click elsewhere.
+        let _ = SetForegroundWindow(owner);
+        let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN;
+        let choice = TrackPopupMenu(menu, flags, x, y, None, owner, None);
+        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        match choice.0 {
+            1 => HAND.store(!paused, Relaxed),
+            2 => QUIT.store(true, Relaxed),
+            _ => {}
+        }
+    }
+}
+
+/// A white L and a red block on black, until the real icon exists.
+fn picture() -> windows::core::Result<HICON> {
+    const ROWS: [&[u8; 8]; 8] = [
+        b"........",
+        b".##.....",
+        b".##.....",
+        b".##.....",
+        b".##..oo.",
+        b".##..oo.",
+        b".####oo.",
+        b"........",
+    ];
+    unsafe {
+        let side = GetSystemMetrics(SM_CXSMICON).clamp(8, 256) as usize;
+        let mut colors = Vec::with_capacity(side * side * 4);
+        for i in 0..side * side {
+            colors.extend(match ROWS[i / side * 8 / side][i % side * 8 / side] {
+                b'#' => [0xEA, 0xEE, 0xF0, 0xFF],
+                b'o' => [0x4F, 0x38, 0xF0, 0xFF],
+                _ => [0x0B, 0x0B, 0x0B, 0xFF],
+            });
+        }
+        let mask = vec![0u8; side.div_ceil(16) * 2 * side];
+        let (s, bits) = (side as i32, colors.as_ptr());
+        CreateIcon(None, s, s, 1, 32, mask.as_ptr(), bits)
+    }
+}
+
+struct Tray {
+    data: NOTIFYICONDATAW,
+}
+
+impl Tray {
+    fn new(owner: HWND) -> windows::core::Result<Self> {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: owner,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: TRAY,
+            hIcon: picture()?,
+            ..Default::default()
+        };
+        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        Ok(Self { data })
+    }
+
+    /// Fails while the taskbar does not exist yet; its arrival is announced.
+    fn add(&self) {
+        unsafe {
+            if Shell_NotifyIconW(NIM_ADD, &self.data).as_bool() {
+                let _ = Shell_NotifyIconW(NIM_SETVERSION, &self.data);
+            }
+        }
+    }
+
+    fn tell(&mut self, state: &str) {
+        self.data.szTip.fill(0);
+        let text = format!("Letterpane: {state}");
+        // One less than there is room for: the text has to end with a zero.
+        for (to, from) in self.data.szTip[..127].iter_mut().zip(text.encode_utf16()) {
+            *to = from;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data);
+        }
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            let _ = DestroyIcon(self.data.hIcon);
+        }
+    }
+}
+
+/// One Letterpane at a time: a new one takes the place of the running one.
+fn take_over() -> Result<HANDLE> {
+    unsafe {
+        let only = CreateMutexW(None, false, w!("Local\\Letterpane"))?;
+        if WaitForSingleObject(only, 0) == WAIT_TIMEOUT {
+            if let Ok(other) = FindWindowW(OWNER, None) {
+                PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            if WaitForSingleObject(only, 5000) == WAIT_TIMEOUT {
+                return Err("Another Letterpane is running and does not end.".into());
+            }
+        }
+        Ok(only)
+    }
+}
+
+/// Waits for a message or until `until`. The panes are children of Explorer's
+/// window, so not answering messages here would make Explorer hang.
+fn wait(timer: HANDLE, until: Option<Instant>) -> windows::core::Result<()> {
+    unsafe {
+        if let Some(until) = until {
+            let left = until.saturating_duration_since(Instant::now());
+            let due = -((left.as_nanos() / 100).max(1) as i64);
+            SetWaitableTimer(timer, &due, 0, None, None, false)?;
+        } else {
+            CancelWaitableTimer(timer)?;
+        }
+        let handles = [timer];
+        let input = MWMO_INPUTAVAILABLE;
+        if MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, input) == WAIT_FAILED
+        {
+            return Err(windows::core::Error::from_thread());
+        }
+        let mut message = MSG::default();
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&message);
+        }
+        Ok(())
+    }
+}
+
+/// The next frame time after `elapsed`. Counted from one common start, so two
+/// files of the same speed need only one wake-up.
+fn next_frame(elapsed: Duration, fps: u8) -> Duration {
+    let step = Duration::from_secs(1) / u32::from(fps);
+    step * (elapsed.as_nanos() / step.as_nanos() + 1) as u32
+}
+
+/// Why everything stands still, besides covered screens.
+fn stopped(fullscreen: bool) -> Option<&'static str> {
+    let mut power = SYSTEM_POWER_STATUS::default();
+    let battery = unsafe { GetSystemPowerStatus(&mut power).is_ok() } && power.ACLineStatus == 0;
+    if HAND.load(Relaxed) {
+        Some("paused")
+    } else if LOCKED.load(Relaxed) || SCREEN_OFF.load(Relaxed) {
+        Some("paused, screen locked or off")
+    } else if battery {
+        Some("paused on battery")
+    } else if fullscreen {
+        Some("paused, fullscreen program")
+    } else {
+        None
+    }
+}
+
+/// Games, videos and presentations over a whole screen; also screen savers.
+fn fullscreen() -> bool {
+    let state = unsafe { SHQueryUserNotificationState() };
+    state.is_ok_and(|s| {
+        [
+            QUNS_NOT_PRESENT,
+            QUNS_BUSY,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+            QUNS_PRESENTATION_MODE,
+        ]
+        .contains(&s)
+    })
+}
+
+struct Film {
+    reader: Reader,
+    due: Instant,
+    /// A still picture, or a file that cannot be read any more.
+    still: bool,
+}
+
+struct Wall {
+    gpu: Gpu,
+    /// With the number of the film it shows.
+    panes: Vec<(Pane, usize)>,
+}
+
+fn build(old: Option<Wall>, screens: &[Screen], films: &[Film]) -> Result<Wall> {
+    // The card stays, only the windows are new.
+    let gpu = match old {
+        Some(wall) => wall.gpu,
+        None => Gpu::new()?,
+    };
+    let host = desktop::host().ok_or("No place behind the desktop icons found.")?;
+    if screens.is_empty() {
+        return Err("No screen.".into());
+    }
+    let mut panes = Vec::new();
+    for (i, screen) in screens.iter().enumerate() {
+        let film = i.min(films.len() - 1);
+        let r = &films[film].reader;
+        let mut pane = Pane::new(&gpu, host, screen, &r.info, &r.palette, PANE)?;
+        pane.show(&gpu, r.current())?;
+        panes.push((pane, film));
+    }
+    gpu.commit()?;
+    Ok(Wall { gpu, panes })
+}
+
+fn intact(wall: &Wall, screens: &[Screen]) -> bool {
+    wall.panes.len() == screens.len() && wall.panes.iter().zip(screens).all(|((p, _), s)| p.fits(s))
+}
+
+pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
+    let o = order(args).ok_or(USAGE)?;
+    let start = Instant::now();
+    let mut films = Vec::new();
+    for path in &o.files {
+        let name = path.display();
+        let mut reader = Reader::open(path).map_err(|e| format!("{name}: {e}"))?;
+        reader.next().map_err(|e| format!("{name}: {e}"))?;
+        for color in reader.palette.as_flattened_mut() {
+            *color = (u32::from(*color) * (100 - o.dim) / 100) as u8;
+        }
+        films.push(Film {
+            still: reader.info.frames == 1,
+            due: start,
+            reader,
+        });
+    }
+    desktop::real_pixels()?;
+    // Held until the program ends.
+    let _only = take_over()?;
+    let (owner, timer) = unsafe {
+        let module = GetModuleHandleW(None)?.into();
+        for (name, code) in [(OWNER, owner_proc as _), (PANE, pane_proc as _)] {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(code),
+                hInstance: module,
+                lpszClassName: name,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(windows::core::Error::from_thread().into());
+            }
+        }
+        TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
+        // Never shown. Not a message-only window: those get no broadcasts.
+        let style = WS_EX_TOOLWINDOW;
+        let title = w!("Letterpane");
+        let owner = CreateWindowExW(
+            style, OWNER, title, WS_POPUP, 0, 0, 0, 0, None, None, None, None,
+        )?;
+        WTSRegisterSessionNotification(owner, NOTIFY_FOR_THIS_SESSION)?;
+        RegisterPowerSettingNotification(
+            HANDLE(owner.0),
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )?;
+        let access = TIMER_ALL_ACCESS.0;
+        let kind = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+        (owner, CreateWaitableTimerExW(None, None, kind, access)?)
+    };
+    let mut tray = Tray::new(owner)?;
+    let end = o.seconds.map(|s| start + Duration::from_secs(s));
+
+    let mut wall: Option<Wall> = None;
+    let mut covered = Vec::new();
+    let (mut busy, mut state) = (false, "");
+    let mut check = start;
+    // Explorer moves its windows some time after it announces new screens.
+    let mut settle: Option<Instant> = None;
+    let mut retry = Duration::from_secs(1);
+    let (mut drawn, mut same, mut built) = (0u32, 0u32, 0u32);
+    while !QUIT.load(Relaxed) && end.is_none_or(|e| Instant::now() < e) {
+        let now = Instant::now();
+        if NO_ICON.swap(false, Relaxed) {
+            tray.add();
+            tray.tell(state);
+        }
+        let changed = CHANGED.swap(false, Relaxed);
+        if changed {
+            settle = Some(now + Duration::from_secs(2));
+        }
+        let settled = settle.is_some_and(|s| now >= s);
+        if settled {
+            settle = None;
+        }
+        if changed || settled || now >= check || wall.is_none() {
+            check = now + CHECK;
+            let screens = desktop::screens();
+            if let Some(w) = wall.take_if(|w| !intact(w, &screens)) {
+                // Close the old windows first, keep the card.
+                let Wall { gpu, panes } = w;
+                drop(panes);
+                wall = Some(Wall {
+                    gpu,
+                    panes: Vec::new(),
+                });
+            }
+            if wall.as_ref().is_none_or(|w| w.panes.is_empty()) {
+                match build(wall.take(), &screens, &films) {
+                    Ok(new) => {
+                        wall = Some(new);
+                        built += 1;
+                        retry = Duration::from_secs(1);
+                        say(&format!("ready: {} screens", screens.len()));
+                    }
+                    Err(e) => {
+                        say(&format!("not ready: {e}"));
+                        // A plain wait: messages may wake it earlier, that is fine.
+                        let until = now + retry;
+                        retry = (retry * 2).min(Duration::from_secs(30));
+                        while Instant::now() < until && !QUIT.load(Relaxed) {
+                            wait(timer, Some(until))?;
+                            if CHANGED.load(Relaxed) {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                }
+            } else if (changed || settled)
+                && let Some(host) = desktop::host()
+            {
+                for (pane, _) in wall.iter().flat_map(|w| &w.panes) {
+                    pane.raise(host);
+                }
+            }
+            busy = !o.ignore_cover && fullscreen();
+            covered = if o.ignore_cover {
+                vec![false; screens.len()]
+            } else {
+                desktop::covered(&screens)
+            };
+        }
+        let Some(w) = &mut wall else { continue };
+
+        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        let frozen = w.gpu.software || remote || films.iter().all(|f| f.still);
+        let stop = stopped(busy);
+        let all_covered = covered.iter().all(|c| *c);
+        let new_state = match stop {
+            Some(reason) => reason,
+            None if frozen => "still picture",
+            None if all_covered => "paused, covered",
+            None => "playing",
+        };
+        if new_state != state {
+            state = new_state;
+            tray.tell(state);
+            say(state);
+        }
+
+        let mut next = settle;
+        let mut sooner = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(end) = end {
+            sooner(end);
+        }
+        // Everything else that ends a stop is announced by a message.
+        if !frozen && (stop.is_none() || (busy && stopped(false).is_none())) {
+            sooner(check);
+        }
+        let mut lost = None;
+        if !frozen && stop.is_none() && !all_covered {
+            for (i, film) in films.iter_mut().enumerate() {
+                let seen = |(_, c): &(&mut (Pane, usize), &bool)| !**c;
+                let mut panes = w
+                    .panes
+                    .iter_mut()
+                    .zip(&covered)
+                    .filter(|((_, f), _)| *f == i);
+                let Some(first) = panes.find(seen) else {
+                    continue;
+                };
+                if film.still {
+                    continue;
+                }
+                if now >= film.due {
+                    film.due = start + next_frame(now - start, film.reader.info.fps);
+                    if let Err(e) = film.reader.next() {
+                        say(&format!("{}: {e}", o.files[i].display()));
+                        film.still = true;
+                        continue;
+                    }
+                    let cells = film.reader.current();
+                    for ((pane, _), _) in std::iter::once(first).chain(panes.filter(seen)) {
+                        match pane.show(&w.gpu, cells) {
+                            Ok(true) => drawn += 1,
+                            Ok(false) => same += 1,
+                            Err(e) => lost = Some(e),
+                        }
+                    }
+                }
+                sooner(film.due);
+            }
+        }
+        if let Some(e) = lost {
+            // The graphics card was reset, or the window went away with Explorer.
+            say(&format!("drawing failed: {e}"));
+            wall = None;
+            continue;
+        }
+        wait(timer, next)?;
+    }
+    say(&format!("drawn {drawn}, unchanged {same}, built {built}"));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_times() {
+        let ms = Duration::from_millis;
+        assert_eq!(next_frame(ms(0), 10), ms(100));
+        assert_eq!(next_frame(ms(100), 10), ms(200));
+        // After a long pause: the next one, not all that were missed.
+        assert_eq!(next_frame(ms(987_654), 10), ms(987_700));
+        // A month in frames of the fastest file still fits.
+        let month = Duration::from_secs(31 * 86400);
+        assert!(next_frame(month, 60) > month);
+    }
+
+    #[test]
+    fn orders() {
+        let of = |text: &str| order(text.split_whitespace().map(String::from));
+        let o = of("a.lpw b.lpw --dim 30").unwrap();
+        assert_eq!((o.files.len(), o.dim, o.seconds), (2, 30, None));
+        for wrong in [
+            "",
+            "--dim 20",
+            "a.lpw --dim 95",
+            "a.lpw --dim",
+            "a.lpw --what",
+        ] {
+            assert_eq!(of(wrong), None, "{wrong}");
+        }
+    }
+}

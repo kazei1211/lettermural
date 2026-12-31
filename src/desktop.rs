@@ -8,6 +8,9 @@ use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgnIndirect, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW,
     GetRegionData, HDC, HMONITOR, HRGN, MONITORINFO, RGN_DIFF, RGNDATAHEADER,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW,
     GetLayeredWindowAttributes, GetWindowLongPtrW, IsIconic, IsWindowVisible, LWA_ALPHA,
@@ -102,7 +105,27 @@ pub fn screens() -> Vec<Screen> {
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&raw mut found as isize));
     }
+    // The main screen starts at 0, 0; the order of the others stays the same too.
+    found.sort_by_key(|s| {
+        let a = s.area;
+        ((a.left, a.top) != (0, 0), a.left, a.top)
+    });
     found
+}
+
+/// Sizes in real pixels, also on scaled screens.
+pub fn real_pixels() -> windows::core::Result<()> {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+}
+
+/// Width and height of each screen, in the order `play` uses them.
+pub fn print_screens() -> Result<(), Box<dyn std::error::Error>> {
+    real_pixels()?;
+    for screen in screens() {
+        let a = screen.area;
+        println!("{} {}", a.right - a.left, a.bottom - a.top);
+    }
+    Ok(())
 }
 
 /// True for windows that hide what is behind them.
