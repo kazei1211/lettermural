@@ -7,8 +7,14 @@ The law for this window. Style: Dither terminal (68), palette: its own black, wa
 - **Type:** Consolas only (on every Windows). Text 14, labels 14 bold, wordmark 20 bold capitals. Nothing under 13.
 - **Shape:** no round corners, lines 1 px. Only the main button has torn edges.
 - **Depth:** none. No shadow, glow or gradient.
-- **Color:** #0B0B0B page, #161513 field, #F0EEEA text, #A39E96 explanations, #7A756D control borders, #34312D lines. One ink, #F0384F at first, the user may choose another. The ink marks the wordmark, the main button, the line under the active choice, a checked box, the chosen zone and the small arrow before an instruction. Nothing else.
+- **Color:** #0B0B0B page, #161513 field, #F0EEEA text, #A39E96 explanations, #7A756D control borders, #34312D lines. One ink, #F0384F at first, the user may choose another. The ink marks the wordmark, the main button, the line under the active choice, a checked box, the chosen zone and the small arrow before an instruction. In the moving tiles it marks the running front and the name. Nothing else.
 - **Errors:** amber #FFB454, always as a sentence. Never the ink.
-- **Motion:** color changes of 150 ms at most. The preview is a still picture.
+- **Motion:** one element moves, the square tile, and only in two places: the opening and waiting. Everything else stands still; color changes take 150 ms at most, the preview is a still picture.
+  - Opening: once in full (1.95 s: single tiles, flood of characters, the name as a stamp, a ring that leaves the window behind), afterwards only the ring (0.45 s). Any key, click or dropped file ends it. Files load beneath it.
+  - Waiting: the block of 30 x 6 tiles, the same for reading a file, converting and putting it on the desktop. It lies on the preview, on the color of the page; the controls stay usable. Known share: the full tiles end exactly there, with the number below at the right. Unknown: four patterns in turn, no number. A few words below at the left say what is being done.
+  - Under 0.3 s of waiting shows nothing; what is shown stays 0.4 s. After an error or Cancel it goes at once.
+  - Things arrive tile by tile, fast at first, then slowing; nothing fades, bounces or flashes more than 3 times a second. 30 pictures a second at most, none when nothing waits.
+  - Windows' "Animation effects" off: no opening, a still block with share and number.
+- **Original:** a small picture of the file, the same part as the preview, below a wide screen or beside a tall one, whichever leaves the preview larger. It has the word "Original" and is only looked at.
 - **Words:** sentence case, short, verbs on buttons. Long explanations sit behind an "i".
 - **Hands:** every control works by mouse and keyboard, 28 or more high, focus is a 2 px light frame.
