@@ -19,6 +19,8 @@ export global Seen {
     in-out property <length> y;
     in-out property <length> h;
     in-out property <int> count;
+    // The last thing used was a key that moves the focus, not the mouse.
+    in property <bool> keys;
     public function look(y: length, h: length) {
         root.y = y;
         root.h = h;
@@ -26,8 +28,9 @@ export global Seen {
     }
 }
 
-// Around the control that has the focus.
+// Around the control that has the focus, only for those who use the keyboard.
 component Ring inherits Rectangle {
+    visible: Seen.keys;
     in property <length> gap-x: 5px;
     in property <length> gap-y: 5px;
     Rectangle {

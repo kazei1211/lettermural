@@ -6,7 +6,7 @@ export struct Frame { x: float, y: float, w: float, h: float }
 // One screen when all are shown.
 export struct Board { x: length, y: length, w: length, h: length, name: string, on: bool, filled: bool, picture: image }
 
-export { Ink }
+export { Ink, Seen }
 
 export component Main inherits Window {
     title: "Letterpane";
@@ -334,7 +334,7 @@ export component Main inherits Window {
                                 moved => { root.pointer(1, self.mouse-x / self.width, self.mouse-y / self.height); }
                                 scroll-event(e) => { root.zoom(e.delta-y / 60px, self.mouse-x / self.width, self.mouse-y / self.height); accept }
                             }
-                            if hands.has-focus: Rectangle {
+                            if hands.has-focus && Seen.keys: Rectangle {
                                 x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
                                 border-width: 2px; border-color: Ink.text;
                             }
@@ -401,7 +401,7 @@ export component Main inherits Window {
                                 moved => { root.pointer(1, self.mouse-x / self.width, self.mouse-y / self.height); }
                                 scroll-event(e) => { root.choose-board(i); root.zoom(e.delta-y / 60px, self.mouse-x / self.width, self.mouse-y / self.height); accept }
                             }
-                            if keys.has-focus: Rectangle {
+                            if keys.has-focus && Seen.keys: Rectangle {
                                 x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
                                 border-width: 2px; border-color: Ink.text;
                             }

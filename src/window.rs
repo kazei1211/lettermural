@@ -14,6 +14,7 @@ use crate::shrink::Crop;
 use crate::tiles::{self, Opening};
 use crate::{autostart, desktop};
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::keyboard::{Key as Pressed, NamedKey};
 use slint::winit_030::winit::window::Theme;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
@@ -43,7 +44,7 @@ use windows::core::{BOOL, PCWSTR, w};
 mod ui {
     slint::include_modules!();
 }
-use ui::{Board, Frame, Ink, Main};
+use ui::{Board, Frame, Ink, Main, Seen};
 
 const ACCENTS: [(&str, Rgb); 5] = [
     ("Red", RED),
@@ -1940,10 +1941,23 @@ fn connect(ui: &Main) {
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 ..
-            } => with(|a| lifted = a.lift()),
+            } => with(|a| {
+                lifted = a.lift();
+                a.by_keys(false);
+            }),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 with(|a| {
                     a.lift();
+                    if let Pressed::Named(
+                        NamedKey::Tab
+                        | NamedKey::ArrowLeft
+                        | NamedKey::ArrowRight
+                        | NamedKey::ArrowUp
+                        | NamedKey::ArrowDown,
+                    ) = event.logical_key
+                    {
+                        a.by_keys(true);
+                    }
                 });
             }
             WindowEvent::HoveredFile(_) => with(|a| {
@@ -2134,6 +2148,13 @@ impl App {
         (self.now, self.zone, self.tool) = (screen, 0, 0);
         (self.trouble, self.hold, self.last.0) = (None, None, "");
         self.load();
+    }
+
+    /// The frame around the focus is only for those who use the keyboard.
+    fn by_keys(&self, on: bool) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Seen>().set_keys(on);
+        }
     }
 
     fn dropping(&mut self, on: bool) {
