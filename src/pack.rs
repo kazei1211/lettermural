@@ -49,6 +49,16 @@ fn header(info: &Info, palette: &Palette) -> Vec<u8> {
     h
 }
 
+/// Ask before the work starts, not when the file is written.
+pub fn fits(cols: usize, rows: usize) -> io::Result<()> {
+    if cols * rows > MAX_CELLS {
+        return Err(io::Error::other(
+            "Too many characters, choose larger letters.",
+        ));
+    }
+    Ok(())
+}
+
 pub struct Writer {
     file: BufWriter<File>,
     packer: COMPRESSOR_HANDLE,
@@ -61,11 +71,7 @@ pub struct Writer {
 
 impl Writer {
     pub fn new(path: &Path, info: Info, palette: Palette) -> io::Result<Self> {
-        if info.cols * info.rows > MAX_CELLS {
-            return Err(io::Error::other(
-                "Too many characters, choose larger letters.",
-            ));
-        }
+        fits(info.cols, info.rows)?;
         let mut file = BufWriter::new(File::create(path)?);
         file.write_all(&header(&Info { frames: 0, ..info }, &palette))?;
         let mut packer = COMPRESSOR_HANDLE::default();
@@ -180,6 +186,11 @@ impl Reader {
             plain: vec![0; cells * 2],
             packed: Vec::new(),
         })
+    }
+
+    /// The frame `next` gave last.
+    pub fn current(&self) -> &[Cell] {
+        &self.cells
     }
 
     pub fn next(&mut self) -> io::Result<&[Cell]> {

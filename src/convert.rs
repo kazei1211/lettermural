@@ -4,7 +4,7 @@
 use crate::glyphs::Set;
 use crate::letters::{Colors, Look, Painter, Rgb, Zone};
 use crate::media::{self, Kind, Result, SECOND, Step, Video, Want};
-use crate::pack::{Info, Reader, Writer};
+use crate::pack::{self, Info, Reader, Writer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFStartup};
@@ -251,6 +251,7 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
 /// Writes next to the target first, so a fault never leaves half a file or
 /// destroys the old one.
 fn safely(o: &Order) -> Result<u32> {
+    pack::fits(o.screen.0.div_ceil(o.cell.0), o.screen.1.div_ceil(o.cell.1))?;
     let kind = media::kind(&o.from)?;
     let mut part = o.to.clone().into_os_string();
     part.push(".part");
