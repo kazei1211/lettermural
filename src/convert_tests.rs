@@ -394,5 +394,6 @@ fn limits_hold() {
         }
     });
     let share = (used() - before) as f64 / 1e7 / start.elapsed().as_secs_f64() / cores as f64;
+    eprintln!("share {share}");
     assert!(share < 0.10, "{share}");
 }

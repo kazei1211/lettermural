@@ -153,9 +153,10 @@ fn limit() -> windows::core::Result<()> {
             (&raw const limits).cast(),
             size_of_val(&limits) as u32,
         )?;
+        // Windows lets through up to an eighth more than asked in the first seconds.
         let rate = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
             ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 900 },
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 850 },
         };
         SetInformationJobObject(
             job,
