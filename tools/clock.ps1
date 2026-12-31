@@ -1,7 +1,7 @@
 # Logs clock and power of the graphics card once a second: before, during and
 # after playing a wallpaper file. Shows whether it keeps the card awake.
 param([Parameter(Mandatory)][string]$File, [int]$Before = 6, [int]$During = 34, [int]$After = 14)
-$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
+$exe = if ($env:LETTERMURAL_EXE) { $env:LETTERMURAL_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\lettermural.exe' }
 $log = Join-Path $env:TEMP 'lp-clock.txt'
 $out = Join-Path $env:TEMP 'lp-run.txt'
 $smi = Start-Process nvidia-smi -ArgumentList '--query-gpu=clocks.gr,power.draw,utilization.gpu --format=csv,noheader,nounits -lms 1000' -PassThru -WindowStyle Hidden -RedirectStandardOutput $log

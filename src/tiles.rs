@@ -43,7 +43,7 @@ pub const BLOCK: (i32, i32) = (COLS + 4, ROWS + 2);
 
 /// Size of a tile that is not there yet.
 const DOT: f32 = 0.28;
-const NAME: &str = "LETTERPANE";
+const NAME: &str = "LETTERMURAL";
 
 /// A fixed "random" number from 0 to 1 for a place.
 fn hash(a: i32, b: i32) -> f32 {

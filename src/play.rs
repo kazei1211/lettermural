@@ -1,4 +1,4 @@
-//! `letterpane play`: shows wallpaper files behind the desktop icons, with a
+//! `lettermural play`: shows wallpaper files behind the desktop icons, with a
 //! tray icon, and draws nothing while nobody can see it.
 
 use crate::desktop::{self, Screen};
@@ -22,12 +22,13 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-pub const USAGE: &str = "letterpane play FILE.lpw... [--dim PERCENT] [--seconds N] [--ignore-cover]
+pub const USAGE: &str =
+    "lettermural play FILE.lpw... [--dim PERCENT] [--seconds N] [--ignore-cover]
   One file per screen, the main screen first; the last file fills the other screens.";
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const PANE: PCWSTR = w!("LetterpanePane");
+const PANE: PCWSTR = w!("LettermuralPane");
 const TRAY: u32 = WM_APP;
 const CHECK: Duration = Duration::from_millis(500);
 /// How often Windows is asked about fullscreen programs if nothing points to one.
@@ -207,7 +208,7 @@ impl Tray {
 
     fn tell(&mut self, state: &str) {
         self.data.szTip.fill(0);
-        let text = format!("Letterpane: {state}");
+        let text = format!("Lettermural: {state}");
         // One less than there is room for: the text has to end with a zero.
         for (to, from) in self.data.szTip[..127].iter_mut().zip(text.encode_utf16()) {
             *to = from;
@@ -228,23 +229,23 @@ impl Drop for Tray {
 }
 
 fn owner_class() -> PCWSTR {
-    lane(w!("LetterpaneOwner"), w!("LetterpaneOwnerTest"))
+    lane(w!("LettermuralOwner"), w!("LettermuralOwnerTest"))
 }
 
-/// One Letterpane at a time: a new one takes the place of the running one.
+/// One Lettermural at a time: a new one takes the place of the running one.
 fn take_over() -> Result<HANDLE> {
     unsafe {
         let only = CreateMutexW(
             None,
             false,
-            lane(w!("Local\\Letterpane"), w!("Local\\LetterpaneTest")),
+            lane(w!("Local\\Lettermural"), w!("Local\\LettermuralTest")),
         )?;
         if WaitForSingleObject(only, 0) == WAIT_TIMEOUT {
             if let Ok(other) = FindWindowW(owner_class(), None) {
                 PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0))?;
             }
             if WaitForSingleObject(only, 5000) == WAIT_TIMEOUT {
-                return Err("Another Letterpane is running and does not end.".into());
+                return Err("Another Lettermural is running and does not end.".into());
             }
         }
         Ok(only)
@@ -409,7 +410,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     play(order(args).ok_or(USAGE)?)
 }
 
-/// `letterpane start`: what the settings window put on the desktop.
+/// `lettermural start`: what the settings window put on the desktop.
 pub fn start() -> Result<()> {
     let s = Settings::load();
     if s.shown.is_empty() {
@@ -456,7 +457,7 @@ fn play(o: Order) -> Result<()> {
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         // Never shown. Not a message-only window: those get no broadcasts.
         let style = WS_EX_TOOLWINDOW;
-        let title = w!("Letterpane wallpaper");
+        let title = w!("Lettermural wallpaper");
         let owner = CreateWindowExW(
             style,
             owner_class(),

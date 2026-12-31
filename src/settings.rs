@@ -155,7 +155,7 @@ impl Wall {
             .collect()
     }
 
-    /// The options of `letterpane convert`, without the two files.
+    /// The options of `lettermural convert`, without the two files.
     pub fn options(&self, screen: (usize, usize)) -> Vec<String> {
         let set = ["ascii", "blocks", "dots"][self.set as usize];
         let mut o: Vec<String> = [
@@ -253,9 +253,9 @@ impl Default for Settings {
     }
 }
 
-/// `LETTERPANE_HOME` is for tests, so they never touch the user's settings.
+/// `LETTERMURAL_HOME` is for tests, so they never touch the user's settings.
 pub fn test_home() -> Option<PathBuf> {
-    std::env::var_os("LETTERPANE_HOME").map(PathBuf::from)
+    std::env::var_os("LETTERMURAL_HOME").map(PathBuf::from)
 }
 
 /// The first name, or in tests the second, so that a test never meets the
@@ -266,7 +266,7 @@ pub fn lane(real: PCWSTR, test: PCWSTR) -> PCWSTR {
 
 pub fn home() -> PathBuf {
     test_home().unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Letterpane")
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Lettermural")
     })
 }
 

@@ -4,7 +4,7 @@
 # Runs are separated by commas: none, or all, part or still with an optional
 # number of frames per second. -Cover also draws where windows cover the screen.
 param([string]$Runs = 'none,part,none,all', [int]$Seconds = 9, [switch]$Cover)
-$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
+$exe = if ($env:LETTERMURAL_EXE) { $env:LETTERMURAL_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\lettermural.exe' }
 $temp = $env:TEMP
 $dwm = (Get-Process dwm | Select-Object -First 1).Id
 $max = [double](nvidia-smi --query-gpu=clocks.max.gr --format=csv,noheader,nounits)
@@ -65,7 +65,7 @@ foreach ($run in $Runs.Split(',')) {
     $g1 = Read-Gpu
     $dc1 = Read-Cpu $dwm
     Stop-Process -Id $smi.Id
-    if ($p -and $p.HasExited) { throw 'Letterpane ended before the last reading.' }
+    if ($p -and $p.HasExited) { throw 'Lettermural ended before the last reading.' }
     $s = $g1.At - $g0.At
     # Takes the numbers only: the file can hold stray characters and a half-written last line.
     $text = [string](Get-Content "$temp\smi.txt" -Raw)

@@ -1,4 +1,4 @@
-//! The live preview: a shrunken copy of the file, which `letterpane look` reads
+//! The live preview: a shrunken copy of the file, which `lettermural look` reads
 //! in its own process, and the wallpaper made from it, drawn small.
 
 use crate::glyphs::Set;

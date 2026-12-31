@@ -52,7 +52,7 @@ fn main() {
         Some("screens") => desktop::print_screens(),
         _ => {
             eprintln!(
-                "letterpane\n{}\n{}\nletterpane screens\n{}",
+                "lettermural\n{}\n{}\nlettermural screens\n{}",
                 play::USAGE,
                 convert::USAGE,
                 scene::USAGE

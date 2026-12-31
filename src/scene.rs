@@ -1,4 +1,4 @@
-//! `letterpane sample`: made-up moving pictures as wallpaper files, to measure
+//! `lettermural sample`: made-up moving pictures as wallpaper files, to measure
 //! what playing costs.
 
 use crate::glyphs::Set;
@@ -53,7 +53,7 @@ fn frame(kind: Kind, cols: usize, rows: usize, t: f32) -> Vec<Cell> {
     out
 }
 
-pub const USAGE: &str = "letterpane sample TO.lpw all|part|still WIDTH HEIGHT [FPS]";
+pub const USAGE: &str = "lettermural sample TO.lpw all|part|still WIDTH HEIGHT [FPS]";
 
 pub fn run(
     args: impl Iterator<Item = String>,

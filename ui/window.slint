@@ -9,7 +9,7 @@ export struct Board { x: length, y: length, w: length, h: length, name: string, 
 export { Ink, Seen }
 
 export component Main inherits Window {
-    title: "Letterpane";
+    title: "Lettermural";
     icon: @image-url("icon.png");
     background: Ink.bg;
     default-font-family: "Consolas";
@@ -177,7 +177,7 @@ export component Main inherits Window {
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 24px;
-                Words { text: "LETTERPANE"; color: Ink.accent; font-size: 20px; font-weight: 700; accessible-role: text; }
+                Words { text: "LETTERMURAL"; color: Ink.accent; font-size: 20px; font-weight: 700; accessible-role: text; }
                 Rectangle { horizontal-stretch: 1; }
                 if root.screens.length > 2 && !root.page: VerticalLayout {
                     alignment: center;
@@ -605,7 +605,7 @@ export component Main inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 4px;
-                                Label { text: "Theme"; more: "Red is the color of Letterpane, White has no color. The others are pairs from the Dictionary of Color Combinations by Sanzo Wada, 1933. Their colors are adjusted where needed so that everything stays readable."; Words { text: root.theme-names[root.theme]; color: Ink.muted; } }
+                                Label { text: "Theme"; more: "Red is the color of Lettermural, White has no color. The others are pairs from the Dictionary of Color Combinations by Sanzo Wada, 1933. Their colors are adjusted where needed so that everything stays readable."; Words { text: root.theme-names[root.theme]; color: Ink.muted; } }
                                 HorizontalLayout {
                                     alignment: start;
                                     Colors-row { name: "Theme"; ready: root.themes; names: root.theme-names; current: root.theme; free: false; picked(i) => { root.set-theme(i); } }
@@ -623,8 +623,8 @@ export component Main inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 8px;
-                                Label { text: "About"; more: "Letterpane never goes online. These buttons open its page on GitHub in your browser."; }
-                                Words { text: "Letterpane " + root.version + ", free software under the GPL 3"; wrap: word-wrap; }
+                                Label { text: "About"; more: "Lettermural never goes online. These buttons open its page on GitHub in your browser."; }
+                                Words { text: "Lettermural " + root.version + ", free software under the GPL 3"; wrap: word-wrap; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;

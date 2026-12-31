@@ -1728,9 +1728,9 @@ fn image(rgb: &[u8], (w, h): (usize, usize)) -> slint::Image {
 }
 
 /// Whether movement is reduced: 0 as "Animation effects" in Windows says, 1 no, 2 yes.
-/// Tests say so with `LETTERPANE_STILL`.
+/// Tests say so with `LETTERMURAL_STILL`.
 fn stands(motion: usize) -> bool {
-    if std::env::var_os("LETTERPANE_STILL").is_some() || motion != 0 {
+    if std::env::var_os("LETTERMURAL_STILL").is_some() || motion != 0 {
         return motion != 1;
     }
     let mut on = BOOL(1);
@@ -1762,7 +1762,7 @@ fn windows_is_light() -> bool {
     asked.is_ok() && light != 0
 }
 
-/// Shows one of the program's own pages in the browser of the user. Letterpane itself
+/// Shows one of the program's own pages in the browser of the user. Lettermural itself
 /// never goes online.
 fn browse(page: PCWSTR) {
     unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
@@ -1811,14 +1811,14 @@ fn only_one() -> bool {
             None,
             false,
             settings::lane(
-                w!("Local\\LetterpaneSettings"),
-                w!("Local\\LetterpaneSettingsTest"),
+                w!("Local\\LettermuralSettings"),
+                w!("Local\\LettermuralSettingsTest"),
             ),
         );
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
-        if let Ok(other) = FindWindowW(None, w!("Letterpane")) {
+        if let Ok(other) = FindWindowW(None, w!("Lettermural")) {
             if IsIconic(other).as_bool() {
                 let _ = ShowWindow(other, SW_RESTORE);
             }

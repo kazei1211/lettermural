@@ -1,5 +1,5 @@
 # Tests the running wallpaper: pauses, tray menu, lost windows, a second start,
-# leaks. Sends the messages Windows would send, only to the Letterpane started
+# leaks. Sends the messages Windows would send, only to the Lettermural started
 # here. Takes about a minute; the menu flashes near the top left corner.
 param([string]$Picture = '')
 Add-Type -ReferencedAssemblies System.Drawing @'
@@ -32,7 +32,7 @@ public static class Lp {
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
   public static IntPtr Titled(int pid) {
     IntPtr found = IntPtr.Zero; var s = new StringBuilder(64);
-    EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == pid && IsWindowVisible(w)) { GetWindowText(w, s, 64); if (s.ToString() == "Letterpane") found = w; } return true; }, IntPtr.Zero);
+    EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == pid && IsWindowVisible(w)) { GetWindowText(w, s, 64); if (s.ToString() == "Lettermural") found = w; } return true; }, IntPtr.Zero);
     return found;
   }
   public static double Menu(uint pid, IntPtr owner, uint key) {
@@ -52,12 +52,12 @@ public static class Lp {
 }
 '@
 $ErrorActionPreference = "Stop"
-$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
-$dir = Join-Path $env:TEMP 'letterpane-test'
+$exe = if ($env:LETTERMURAL_EXE) { $env:LETTERMURAL_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\lettermural.exe' }
+$dir = Join-Path $env:TEMP 'lettermural-test'
 $null = New-Item -ItemType Directory -Force $dir
 $script:failed = 0
 # Never the user's own settings.
-$env:LETTERPANE_HOME = "$dir\home-tray"
+$env:LETTERMURAL_HOME = "$dir\home-tray"
 function Check($name, $ok, $detail = '') {
     if (-not $ok) { $script:failed++ }
     '{0} {1} {2}' -f $(if ($ok) { 'pass' } else { 'FAIL' }), $name, $detail
@@ -69,10 +69,10 @@ function Start-Wall($log, $more = '--ignore-cover') {
 }
 # The settings window started from the tray, then closed again.
 function Test-Settings($name, $open) {
-    $before = @(Get-Process letterpane).Id
+    $before = @(Get-Process lettermural).Id
     & $open
     $t = [Diagnostics.Stopwatch]::StartNew(); $w = [IntPtr]0
-    while ($w -eq 0 -and $t.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 20; $new = Get-Process letterpane | Where-Object Id -notin $before; if ($new) { $w = [Lp]::Titled($new.Id) } }
+    while ($w -eq 0 -and $t.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 20; $new = Get-Process lettermural | Where-Object Id -notin $before; if ($new) { $w = [Lp]::Titled($new.Id) } }
     $ms = $t.ElapsedMilliseconds
     if ($w -ne 0) { $null = [Lp]::PostMessage($w, 0x10, [IntPtr]0, [IntPtr]0); $null = $new.WaitForExit(4000) }
     Check $name ($w -ne 0 -and $new.HasExited -and -not $p1.HasExited) "$ms ms"
@@ -95,15 +95,15 @@ $p1 = Start-Wall 'one'
 $p2 = $null
 try {
     Check 'plays' (Wait-Line 'one' 'playing') ((Get-Content "$dir\one.err") -join ' ')
-    $script:owner = [Lp]::Find($p1.Id, 'LetterpaneOwnerTest')[0]
-    $panes = [Lp]::Find($p1.Id, 'LetterpanePane')
+    $script:owner = [Lp]::Find($p1.Id, 'LettermuralOwnerTest')[0]
+    $panes = [Lp]::Find($p1.Id, 'LettermuralPane')
     Check 'one window per screen' ($panes.Count -eq $sizes.Count) $panes.Count
     if ($Picture) { [Lp]::Shoot($Picture) }
 
     Send 0x2B1 7
     Check 'lock pauses' (Wait-Line 'one' 'paused, screen*')
     Start-Sleep -Milliseconds 2300 # one last look at the screens after 2 s
-    # The first thread is Letterpane's own; the others belong to Windows and the
+    # The first thread is Lettermural's own; the others belong to Windows and the
     # graphics driver, which does a little housekeeping every few seconds.
     $a = Get-Time; Start-Sleep 4; $b = Get-Time
     Check 'sleeps completely while paused' ($b[0] -eq $a[0]) "$($b[0] - $a[0]) ms in 4 s"
@@ -141,7 +141,7 @@ try {
     # What an ending Explorer does to the windows, and its new start.
     $first = $null
     foreach ($round in 1..25) {
-        foreach ($w in [Lp]::Find($p1.Id, 'LetterpanePane')) { $null = [Lp]::PostMessage($w, 0x10, [IntPtr]0, [IntPtr]0) }
+        foreach ($w in [Lp]::Find($p1.Id, 'LettermuralPane')) { $null = [Lp]::PostMessage($w, 0x10, [IntPtr]0, [IntPtr]0) }
         Start-Sleep -Milliseconds 50
         Send ([Lp]::RegisterWindowMessage('TaskbarCreated'))
         $t = [Diagnostics.Stopwatch]::StartNew()
@@ -150,13 +150,13 @@ try {
     }
     $last = Get-Use
     $ready = @(Get-Lines 'one' | Where-Object { $_ -like 'ready*' }).Count
-    Check 'comes back after Explorer' ($ready -ge 26 -and [Lp]::Find($p1.Id, 'LetterpanePane').Count -eq $sizes.Count) "$ready times"
+    Check 'comes back after Explorer' ($ready -ge 26 -and [Lp]::Find($p1.Id, 'LettermuralPane').Count -eq $sizes.Count) "$ready times"
     Check 'nothing left behind' ($last.Handles - $first.Handles -le 5 -and $last.Gdi -le $first.Gdi -and $last.User -le $first.User -and $last.MB - $first.MB -lt 2) "$first -> $last"
 
     $p2 = Start-Wall 'two'
     $ended = $p1.WaitForExit(5000)
     Check 'a second start takes over' ($ended -and $p1.ExitCode -eq 0 -and (Wait-Line 'two' 'playing')) @(Get-Lines 'one')[-1]
-    $script:owner = [Lp]::Find($p2.Id, 'LetterpaneOwnerTest')[0]
+    $script:owner = [Lp]::Find($p2.Id, 'LettermuralOwnerTest')[0]
     $null = [Lp]::Menu($p2.Id, $owner, 0x51)
     Check 'menu quits' ($p2.WaitForExit(3000) -and $p2.ExitCode -eq 0)
 

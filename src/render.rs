@@ -221,7 +221,7 @@ impl Pane {
                     | WS_EX_NOPARENTNOTIFY
                     | WS_EX_TRANSPARENT,
                 class,
-                w!("Letterpane"),
+                w!("Lettermural"),
                 WS_CHILD | WS_CLIPSIBLINGS,
                 0,
                 0,

@@ -1,4 +1,4 @@
-# Design of the Letterpane window
+# Design of the Lettermural window
 The law for this window. Style: Dither terminal (68), palette: its own black, warm white and red. Both chosen by the owner, 31 December 2026.
 
 - **Job of the screen:** a tool. Choose a file, adjust, apply. Nothing changes on the desktop before Apply.

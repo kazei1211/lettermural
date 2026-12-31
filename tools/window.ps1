@@ -22,7 +22,7 @@ public static class Win {
   static Win() { SetProcessDPIAware(); }
   public static IntPtr Find(uint pid) {
     IntPtr found = IntPtr.Zero; var s = new StringBuilder(64);
-    EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == pid && IsWindowVisible(w)) { GetWindowText(w, s, 64); if (s.ToString() == "Letterpane") { found = w; return false; } } return true; }, IntPtr.Zero);
+    EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == pid && IsWindowVisible(w)) { GetWindowText(w, s, 64); if (s.ToString() == "Lettermural") { found = w; return false; } } return true; }, IntPtr.Zero);
     return found;
   }
   public static int[] Client(IntPtr w) { Box r; GetClientRect(w, out r); return new[] { r.R, r.B }; }
@@ -40,7 +40,7 @@ public static class Win {
   public static int[] Origin(IntPtr w) { var p = new Dot(); ClientToScreen(w, ref p); return new[] { p.X, p.Y }; }
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
   // The window of the wallpaper process of the tests, 0 without one. The user's has another class.
-  public static IntPtr Owner() { return FindWindow("LetterpaneOwnerTest", null); }
+  public static IntPtr Owner() { return FindWindow("LettermuralOwnerTest", null); }
   static IntPtr At(int x, int y) { return (IntPtr)((y << 16) | (x & 0xffff)); }
   public static void Drag(IntPtr w, int x, int y, int x2, int y2) {
     PostMessage(w, 0x200, IntPtr.Zero, At(x, y)); PostMessage(w, 0x201, (IntPtr)1, At(x, y));
@@ -55,19 +55,19 @@ public static class Win {
   public static void Key(IntPtr w, int key) { PostMessage(w, 0x100, (IntPtr)key, (IntPtr)1); PostMessage(w, 0x101, (IntPtr)key, (IntPtr)(unchecked((int)0xC0000001))); System.Threading.Thread.Sleep(40); }
 }
 '@
-$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
+$exe = if ($env:LETTERMURAL_EXE) { $env:LETTERMURAL_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\lettermural.exe' }
 # -First: as if the program was never opened, so the full opening plays.
 function New-Home($name, $text, [switch]$First) {
     if (-not $First) { $text = "opened true`n$text" }
-    $env:LETTERPANE_HOME = Join-Path $env:TEMP "letterpane-test\home-$name"
-    $null = New-Item -ItemType Directory -Force $env:LETTERPANE_HOME
-    [IO.File]::WriteAllText("$env:LETTERPANE_HOME\settings.txt", $text)
+    $env:LETTERMURAL_HOME = Join-Path $env:TEMP "lettermural-test\home-$name"
+    $null = New-Item -ItemType Directory -Force $env:LETTERMURAL_HOME
+    [IO.File]::WriteAllText("$env:LETTERMURAL_HOME\settings.txt", $text)
 }
 function Open-Window([string]$log = 'window') {
-    $p = Start-Process $exe -PassThru -RedirectStandardError "$env:TEMP\letterpane-test\$log.err"
+    $p = Start-Process $exe -PassThru -RedirectStandardError "$env:TEMP\lettermural-test\$log.err"
     $null = $p.Handle
     $t = [Diagnostics.Stopwatch]::StartNew()
-    while (($w = [Win]::Find($p.Id)) -eq 0) { if ($p.HasExited -or $t.ElapsedMilliseconds -gt 8000) { throw "No window. $(Get-Content "$env:TEMP\letterpane-test\$log.err")" }; Start-Sleep -Milliseconds 5 }
+    while (($w = [Win]::Find($p.Id)) -eq 0) { if ($p.HasExited -or $t.ElapsedMilliseconds -gt 8000) { throw "No window. $(Get-Content "$env:TEMP\lettermural-test\$log.err")" }; Start-Sleep -Milliseconds 5 }
     [pscustomobject]@{ Process = $p; Window = $w; Opened = $t.ElapsedMilliseconds; Root = [Windows.Automation.AutomationElement]::FromHandle($w) }
 }
 function Get-Part($o, $name, [switch]$Maybe) {

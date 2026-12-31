@@ -1,4 +1,4 @@
-//! `letterpane convert`: one picture or video in, one wallpaper file out.
+//! `lettermural convert`: one picture or video in, one wallpaper file out.
 //! Runs as its own process with fixed limits, because files can be harmful.
 
 use crate::glyphs::Set;
@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::*;
 use windows::core::PCWSTR;
 
 pub const USAGE: &str =
-    "letterpane convert FROM TO --screen W H [--size s|m|l] [--set ascii|blocks|dots]
+    "lettermural convert FROM TO --screen W H [--size s|m|l] [--set ascii|blocks|dots]
     [--mono | --original | --accent PICK,TOLERANCE,ACCENT[,LEFT,TOP,WIDTH,HEIGHT]]...
     [--contrast N] [--focus X Y] [--zoom N] [--text COLOR] [--background COLOR]
     [--start SECONDS] [--seconds N] [--fps N]
@@ -298,7 +298,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
-/// `letterpane look FROM START SECONDS`: a small copy of the file for the preview, sent
+/// `lettermural look FROM START SECONDS`: a small copy of the file for the preview, sent
 /// to the settings window. Of a video some pictures of the part that will play.
 pub fn look(args: impl Iterator<Item = String>) -> Result<()> {
     look_at(args).map_err(plain)
@@ -360,7 +360,7 @@ fn opened(from: &Path) -> Result<Video> {
     first(true).or_else(|_| first(false))
 }
 
-/// `letterpane film FROM`: pictures of a video for the live preview, as asked for on
+/// `lettermural film FROM`: pictures of a video for the live preview, as asked for on
 /// the input. Ends with the window; as long as nothing is asked it waits and costs
 /// nothing.
 pub fn film(args: impl Iterator<Item = String>) -> Result<()> {
@@ -368,7 +368,7 @@ pub fn film(args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 fn film_of(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let from = PathBuf::from(args.next().ok_or("letterpane film FROM")?);
+    let from = PathBuf::from(args.next().ok_or("lettermural film FROM")?);
     limit()?;
     prepare()?;
     let (say, wishes) = mpsc::channel();
@@ -476,14 +476,14 @@ fn film_of(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
 }
 
-/// `letterpane strip FROM COUNT`: small pictures from the whole length of a video,
+/// `lettermural strip FROM COUNT`: small pictures from the whole length of a video,
 /// for the timeline.
 pub fn strip(args: impl Iterator<Item = String>) -> Result<()> {
     strip_of(args).map_err(plain)
 }
 
 fn strip_of(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let usage = "letterpane strip FROM COUNT";
+    let usage = "lettermural strip FROM COUNT";
     let from = PathBuf::from(args.next().ok_or(usage)?);
     let count: i64 = args.next().ok_or(usage)?.parse()?;
     limit()?;
@@ -505,7 +505,7 @@ fn strip_of(mut args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let usage = "letterpane look FROM START SECONDS";
+    let usage = "lettermural look FROM START SECONDS";
     let from = PathBuf::from(args.next().ok_or(usage)?);
     let start: f64 = args.next().ok_or(usage)?.parse()?;
     let seconds: f64 = args.next().ok_or(usage)?.parse()?;
@@ -554,11 +554,11 @@ fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {
     Ok(preview::send(&mut out, length, size, &frames)?)
 }
 
-/// `letterpane frame FILE NUMBER PICTURE.bmp`: shows one frame as it will look.
+/// `lettermural frame FILE NUMBER PICTURE.bmp`: shows one frame as it will look.
 pub fn frame(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut next = || {
         args.next()
-            .ok_or("letterpane frame FILE NUMBER PICTURE.bmp")
+            .ok_or("lettermural frame FILE NUMBER PICTURE.bmp")
     };
     let (from, number, to) = (next()?, next()?.parse::<u32>()?, next()?);
     let mut reader = Reader::open(Path::new(&from))?;

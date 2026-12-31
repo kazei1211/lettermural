@@ -6,7 +6,7 @@
 param([string]$Video = '', [string]$Shots = '')
 . "$PSScriptRoot\window.ps1"
 $ErrorActionPreference = 'Stop'
-$dir = "$env:TEMP\letterpane-test"; $null = New-Item -ItemType Directory -Force $dir
+$dir = "$env:TEMP\lettermural-test"; $null = New-Item -ItemType Directory -Force $dir
 $script:failed = 0
 function Check($name, $ok, $detail = '') { if (-not $ok) { $script:failed++ }; '{0} {1} {2}' -f $(if ($ok) { 'pass' } else { 'FAIL' }), $name, $detail }
 function Close-Window($o) {
@@ -17,7 +17,7 @@ function Close-Window($o) {
     $t.ElapsedMilliseconds
 }
 function Shoot($o, $name) { if ($Shots) { Save-Shot $o "$Shots\$name.png" } }
-function Get-Saved { Get-Content "$env:LETTERPANE_HOME\settings.txt" }
+function Get-Saved { Get-Content "$env:LETTERMURAL_HOME\settings.txt" }
 function Get-Box($o, $like) { $e = $o.Root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like $like } | Select-Object -First 1; $r = $e.Current.BoundingRectangle; $c = [Win]::Origin($o.Window); @(($r.X - $c[0]), ($r.Y - $c[1]), $r.Width, $r.Height) }
 # From one place in the preview to another, in shares.
 function Move-In($o, $x, $y, $x2, $y2) { $b = Get-Box $o 'Preview of*'; [Win]::Drag($o.Window, $b[0] + $x * $b[2], $b[1] + $y * $b[3], $b[0] + $x2 * $b[2], $b[1] + $y2 * $b[3]); Start-Sleep -Milliseconds 80 }
@@ -53,10 +53,10 @@ try {
 
     # The opening: the finished window first, without movement, to compare with.
     New-Home 'first' '' -First
-    $env:LETTERPANE_STILL = 1; $o = Open-Window; $null = Get-Part $o 'Apply'; Start-Sleep -Milliseconds 250
+    $env:LETTERMURAL_STILL = 1; $o = Open-Window; $null = Get-Part $o 'Apply'; Start-Sleep -Milliseconds 250
     $end = [Win]::Shot($o.Window); $null = Close-Window $o
     $o = Open-Window; $still = Wait-Look $o $end; $null = Close-Window $o
-    Remove-Item Env:LETTERPANE_STILL
+    Remove-Item Env:LETTERMURAL_STILL
     Check 'no opening without animations' ($still -ge 0 -and $still -lt 300 -and (Get-Saved) -contains 'opened false') "$still ms"
     $o = Open-Window; $full = Wait-Look $o $end; $null = Close-Window $o
     Check 'full opening at the first start' ($full -gt 1500 -and $full -lt 2600 -and (Get-Saved) -contains 'opened true') "$full ms"
@@ -166,7 +166,9 @@ try {
         $seen = Wait-Text $o 'ProgressBar|Reading the file'; $number = Get-Percent $o; $e = Get-Progress $o; $place = $(if ($e) { $e.Current.BoundingRectangle.ToString() }); Shoot $o 'reading'
         Check 'shows that it reads, without a number' ($seen -and $number -le 0)
         Check 'reads a video' (Wait-Text $o '*Section start*' 15000)
-        Start-Sleep -Milliseconds 700; Check 'reading ends' (-not (Get-Progress $o))
+        # The timeline is there before the video is read, so wait for the end itself.
+        $t = [Diagnostics.Stopwatch]::StartNew(); while ((Get-Progress $o) -and $t.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 100 }
+        Check 'reading ends' (-not (Get-Progress $o)) "$($t.ElapsedMilliseconds) ms"
         # The live preview: only while the window is in front. It is told so, nobody loses the focus.
         $reads = { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($o.Process.Id)" | Where-Object CommandLine -like '* film *') }
         $moves = { $a = [Win]::Shot($o.Window); Start-Sleep -Milliseconds 600; $b = [Win]::Shot($o.Window); [Win]::Differ($a, $b); $a.Dispose(); $b.Dispose() }
@@ -202,7 +204,7 @@ try {
         $back = Wait-Text $o '*Not on your desktop yet*'; $ms = $t.ElapsedMilliseconds
         Start-Sleep -Milliseconds 200
         Check 'cancel ends the conversion' ($busy -and $back -and $child -and -not (Get-Process -Id $child.ProcessId -ErrorAction Ignore)) "$ms ms"
-        Check 'cancel leaves nothing' (@(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw*').Count -eq 0 -and [Win]::Owner() -eq 0 -and -not (Get-Progress $o))
+        Check 'cancel leaves nothing' (@(Get-ChildItem $env:LETTERMURAL_HOME -Filter '*.lpw*').Count -eq 0 -and [Win]::Owner() -eq 0 -and -not (Get-Progress $o))
         $null = Close-Window $o
         Check 'the film ends with the window' ($film -and -not (Get-Process -Id $film -ErrorAction Ignore))
     }
@@ -212,7 +214,7 @@ try {
     $null = Wait-Text $o '*Not on your desktop yet*'
     [Win]::Size($o.Window, 1180, 1200); Push-Part $o 'Original'; Push-Part $o 'Apply'
     Check 'applies' (Wait-Text $o '*This is on your desktop*' 20000) ((Get-Names $o) -like '*desktop*')
-    $made = @(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw')
+    $made = @(Get-ChildItem $env:LETTERMURAL_HOME -Filter '*.lpw')
     Check 'one wallpaper per screen' ($made.Count -eq $screens -and [Win]::Owner() -ne 0) $made.Count
     $r = $null
     $slider = $o.Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Slider))) | Where-Object { $_.Current.Name -eq 'Dimming' }
@@ -220,13 +222,13 @@ try {
     $changed = Wait-Text $o '*Not on your desktop yet*'
     Push-Part $o 'Apply'
     $again = Wait-Text $o '*This is on your desktop*' 5000
-    $same = @(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw')
+    $same = @(Get-ChildItem $env:LETTERMURAL_HOME -Filter '*.lpw')
     Check 'dimming needs no new conversion' ($changed -and $again -and (Compare-Object $made.Name $same.Name) -eq $null)
     Push-Part $o 'Settings'; Push-Part $o 'Start with Windows'
-    $key = 'HKCU:\Software\Letterpane-Test'
-    $entry = (Get-ItemProperty $key).Letterpane
+    $key = 'HKCU:\Software\Lettermural-Test'
+    $entry = (Get-ItemProperty $key).Lettermural
     Push-Part $o 'Start with Windows'
-    Check 'start with Windows on and off' ($entry -eq "`"$exe`" start" -and -not (Get-ItemProperty $key).Letterpane) $entry
+    Check 'start with Windows on and off' ($entry -eq "`"$exe`" start" -and -not (Get-ItemProperty $key).Lettermural) $entry
     Remove-Item $key; Push-Part $o 'Settings'
     $second = Start-Process $exe -PassThru; $null = $second.Handle
     Check 'only one window' ($second.WaitForExit(3000) -and $second.ExitCode -eq 0 -and -not $o.Process.HasExited)
@@ -244,6 +246,6 @@ try {
     if ($o -and -not $o.Process.HasExited) { $o.Process.Kill() }
     # Only the wallpaper of this test: its settings folder is the test's.
     if ($w = [Win]::Owner()) { if ($made) { $null = [Win]::PostMessage($w, 0x10, 0, 0) } }
-    Remove-Item Env:LETTERPANE_HOME, Env:LETTERPANE_STILL -ErrorAction Ignore
+    Remove-Item Env:LETTERMURAL_HOME, Env:LETTERMURAL_STILL -ErrorAction Ignore
     "$script:failed failed"
 }

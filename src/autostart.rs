@@ -5,12 +5,12 @@ use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-const NAME: PCWSTR = w!("Letterpane");
+const NAME: PCWSTR = w!("Lettermural");
 
 /// Tests write beside the real place, so nothing starts because of them.
 fn place() -> PCWSTR {
     if test_home().is_some() {
-        w!("Software\\Letterpane-Test")
+        w!("Software\\Lettermural-Test")
     } else {
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
     }
