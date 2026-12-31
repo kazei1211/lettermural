@@ -67,6 +67,7 @@ function Wait-Line($log, $want) {
     $false
 }
 function Send($message, $a = 0, $b = 0) { if (-not [Lp]::PostMessage($script:owner, $message, [IntPtr]$a, [IntPtr]$b)) { throw "Windows refused message $message." } }
+function Get-Time { $p1.Refresh(); ($p1.Threads | Sort-Object StartTime | Select-Object -First 1).TotalProcessorTime.TotalMilliseconds; $p1.TotalProcessorTime.TotalMilliseconds }
 function Get-Use { $p1.Refresh(); [pscustomobject]@{ Handles = $p1.HandleCount; Gdi = [Lp]::GetGuiResources($p1.Handle, 0); User = [Lp]::GetGuiResources($p1.Handle, 1); MB = [math]::Round($p1.PrivateMemorySize64 / 1MB, 1) } }
 
 $sizes = @(& $exe screens)
@@ -84,9 +85,12 @@ try {
     Send 0x2B1 7
     Check 'lock pauses' (Wait-Line 'one' 'paused, screen*')
     Start-Sleep -Milliseconds 2300 # one last look at the screens after 2 s
-    $p1.Refresh(); $c = $p1.TotalProcessorTime; Start-Sleep 4; $p1.Refresh()
-    $ms = ($p1.TotalProcessorTime - $c).TotalMilliseconds
-    Check 'no processor time while paused' ($ms -eq 0) "$ms ms in 4 s"
+    # The first thread is Letterpane's own; the others belong to Windows and the
+    # graphics driver, which does a little housekeeping every few seconds.
+    $a = Get-Time; Start-Sleep 4; $b = Get-Time
+    Check 'sleeps completely while paused' ($b[0] -eq $a[0]) "$($b[0] - $a[0]) ms in 4 s"
+    $load = ($b[1] - $a[1]) / 4000 / [Environment]::ProcessorCount * 100
+    Check 'driver near 0 while paused' ($load -lt 0.2) ('{0:n3} %' -f $load)
     Send 0x2B1 8
     Check 'unlock plays' (Wait-Line 'one' 'playing')
 
@@ -95,7 +99,7 @@ try {
     $null = [Lp]::Menu($p1.Id, $owner, 0x50)
     Check 'menu resumes' (Wait-Line 'one' 'playing')
     $times = @(1..20 | ForEach-Object { [Lp]::Menu($p1.Id, $owner, 0x1B) } | Sort-Object)
-    Check 'menu 20 times' ($times[0] -ge 0 -and $times[-1] -lt 300) "median $([math]::Round($times[10])) ms, worst $([math]::Round($times[-1])) ms"
+    Check 'menu 20 times' ($times[0] -ge 0 -and $times[-1] -lt 300) "lowest $([math]::Round($times[0])) (-1 not opened, -2 not closed), median $([math]::Round($times[10])) ms, worst $([math]::Round($times[-1])) ms"
     # Three clicks at once: one menu, still alive afterwards.
     1..3 | ForEach-Object { Send 0x8000 0x640064 0x1007B }
     Start-Sleep -Milliseconds 300
