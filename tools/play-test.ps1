@@ -102,7 +102,8 @@ try {
 
     Send 0x2B1 7
     Check 'lock pauses' (Wait-Line 'one' 'paused, screen*')
-    Start-Sleep -Milliseconds 2300 # one last look at the screens after 2 s
+    # One last look at the screens after 2 s; memory of the start is given back after 3 s.
+    Start-Sleep -Milliseconds 3500
     # The first thread is Lettermural's own; the others belong to Windows and the
     # graphics driver, which does a little housekeeping every few seconds.
     $a = Get-Time; Start-Sleep 4; $b = Get-Time
