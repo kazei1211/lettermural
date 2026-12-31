@@ -11,7 +11,12 @@ The law for this window. Style: Dither terminal (68), palette: its own black, wa
 - **Errors:** amber #FFB454, always as a sentence. Never the ink.
 - **Motion:** one element moves, the square tile, and only in two places: the opening and waiting. Everything else stands still; color changes take 150 ms at most, the preview is a still picture.
   - Opening: once in full (1.95 s: single tiles, flood of characters, the name as a stamp, a ring that leaves the window behind), afterwards only the ring (0.45 s). Any key, click or dropped file ends it. Files load beneath it.
-  - Waiting: the block of 30 x 6 tiles, the same for reading a file, converting and putting it on the desktop. It lies on the preview, on the color of the page; the controls stay usable. Known share: the full tiles end exactly there, with the number below at the right. Unknown: four patterns in turn, no number. A few words below at the left say what is being done.
+  - Waiting: the block of 30 x 6 tiles, the same for reading a file, converting and putting it on the desktop. It lies on the preview, on the color of the page; the controls stay usable. It lies where the preview is or will be, and does not move when the file arrives.
+  - Known share: the full tiles end exactly there and have no holes; a light pulse runs through them, the front beyond is in ink, and gray tiles fly to it through the empty part. The number stands below at the right; at 100 % no ink is left.
+  - Unknown: four pictures in turn, 0.6 s each, no number. Each arrives with its own movement: tiles shoot in, glide over, squeeze together, join.
+  - End: the block fills up in 0.15 s, then opens from the middle in 0.3 s, tile by tile; the words go first.
+  - Tones of the tiles from #F0EEEA to #7A756D.
+  - A few words below at the left say what is being done.
   - Under 0.3 s of waiting shows nothing; what is shown stays 0.4 s. After an error or Cancel it goes at once.
   - Things arrive tile by tile, fast at first, then slowing; nothing fades, bounces or flashes more than 3 times a second. 30 pictures a second at most, none when nothing waits.
   - Windows' "Animation effects" off: no opening, a still block with share and number.
