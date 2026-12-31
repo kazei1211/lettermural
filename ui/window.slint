@@ -63,6 +63,8 @@ export component Main inherits Window {
     in property <float> begin;
     in property <float> start-most;
     in property <string> start-text;
+    in property <bool> live;
+    callback set-live();
     callback set-letters(int);
     callback set-size(int);
     callback set-mode(int);
@@ -135,9 +137,9 @@ export component Main inherits Window {
             reject
         }
         VerticalLayout {
+            visible: !root.covered || root.opens;
             HorizontalLayout {
                 height: 72px;
-            visible: !root.covered || root.opens;
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 24px;
@@ -382,6 +384,7 @@ export component Main inherits Window {
                                 done => { root.start-done(); }
                             }
                         }
+                        if root.loaded && root.video: Check { text: "Live preview"; on: root.live; toggled => { root.set-live(); } }
                         if root.loaded: VerticalLayout {
                             Label { text: "Characters"; }
                             Choice { name: "Characters"; texts: ["ASCII", "Blocks", "Dots"]; current: root.letters; chosen(i) => { root.set-letters(i); } }

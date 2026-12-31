@@ -4,23 +4,34 @@
 use crate::glyphs::Set;
 use crate::letters::{Colors, Look, Painter, Rgb};
 use crate::media::{Samples, Want};
+use crate::mosaic::{Mosaic, Plan};
 use crate::pack::{Cell, Palette};
 use crate::settings::{BACKGROUND, CELLS, Mode, TEXT, Wall};
 use crate::shrink::{Crop, Shrink};
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 4] = b"LPS1";
+const FILM: &[u8; 4] = b"LPF1";
 /// Enough for the smallest letters on a large screen.
 pub const MOST: usize = 2048;
 
-/// The whole picture, not cut to a screen: brightness for each point, color for
-/// each group of 2 x 4 points.
+/// One picture of the file, not cut to a screen: brightness for each point,
+/// color for each group of 2 x 4 points.
+pub struct Points {
+    width: usize,
+    height: usize,
+    light: Vec<u8>,
+    color: Vec<u8>,
+}
+
 pub struct Source {
     /// Seconds, 0 for a picture.
     pub length: f64,
     pub width: usize,
     pub height: usize,
-    frames: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The first one is shown, the others only say how light and colorful it gets.
+    frames: Vec<Arc<Points>>,
 }
 
 /// Points of the small copy for a picture of this size.
@@ -41,12 +52,42 @@ pub fn send(
     for n in [size.0, size.1, frames.len()] {
         out.write_all(&(n as u32).to_le_bytes())?;
     }
-    let byte = |v: &f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
     for f in frames {
-        out.write_all(&f.light.iter().map(byte).collect::<Vec<_>>())?;
-        out.write_all(&f.color.iter().flatten().map(byte).collect::<Vec<_>>())?;
+        send_points(out, f)?;
     }
     out.flush()
+}
+
+fn send_points(out: &mut impl Write, f: &Samples) -> io::Result<()> {
+    let byte = |v: &f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    out.write_all(&f.light.iter().map(byte).collect::<Vec<_>>())?;
+    out.write_all(&f.color.iter().flatten().map(byte).collect::<Vec<_>>())
+}
+
+/// Starts a film: pictures of one size without an end.
+pub fn send_size(out: &mut impl Write, size: (usize, usize)) -> io::Result<()> {
+    out.write_all(FILM)?;
+    out.write_all(&(size.0 as u32).to_le_bytes())?;
+    out.write_all(&(size.1 as u32).to_le_bytes())
+}
+
+pub fn send_picture(out: &mut impl Write, f: &Samples) -> io::Result<()> {
+    send_points(out, f)?;
+    out.flush()
+}
+
+pub fn receive_size(from: &mut impl Read) -> Option<(usize, usize)> {
+    let mut head = [0; 12];
+    from.read_exact(&mut head).ok()?;
+    let number =
+        |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap_or_default()) as usize;
+    let size = (number(4), number(8));
+    (&head[..4] == FILM && fits(size)).then_some(size)
+}
+
+fn fits((width, height): (usize, usize)) -> bool {
+    let side = |v: usize, step: usize| (step..=MOST).contains(&v) && v.is_multiple_of(step);
+    side(width, 2) && side(height, 4)
 }
 
 impl Source {
@@ -60,10 +101,8 @@ impl Source {
         };
         let length = f64::from_le_bytes(head[4..12].try_into().ok()?);
         let (width, height, count) = (number(12), number(16), number(20));
-        let fits = |v: usize, step: usize| (step..=MOST).contains(&v) && v.is_multiple_of(step);
         if &head[..4] != MAGIC
-            || !fits(width, 2)
-            || !fits(height, 4)
+            || !fits((width, height))
             || !(1..=16).contains(&count)
             || !(0.0..1e7).contains(&length)
         {
@@ -71,16 +110,38 @@ impl Source {
         }
         let mut frames = Vec::new();
         for _ in 0..count {
-            let mut frame = (vec![0; width * height], vec![0; width * height / 8 * 3]);
-            from.read_exact(&mut frame.0).ok()?;
-            from.read_exact(&mut frame.1).ok()?;
-            frames.push(frame);
+            frames.push(Arc::new(Points::receive(from, (width, height))?));
         }
         Some(Self {
             length,
             width,
             height,
             frames,
+        })
+    }
+
+    pub fn first(&self) -> &Arc<Points> {
+        &self.frames[0]
+    }
+
+    /// The most colorful place, as a first guess for the color to replace.
+    pub fn strongest(&self) -> Rgb {
+        let rate = |c: &&[u8; 3]| c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0);
+        let colors = self.first().color.as_chunks::<3>().0;
+        colors.iter().max_by_key(rate).copied().unwrap_or_default()
+    }
+}
+
+impl Points {
+    pub fn receive(from: &mut impl Read, (width, height): (usize, usize)) -> Option<Self> {
+        let (mut light, mut color) = (vec![0; width * height], vec![0; width * height / 8 * 3]);
+        from.read_exact(&mut light).ok()?;
+        from.read_exact(&mut color).ok()?;
+        Some(Self {
+            width,
+            height,
+            light,
+            color,
         })
     }
 
@@ -93,23 +154,16 @@ impl Source {
         for y in y.saturating_sub(1)..(y + 2).min(h) {
             for x in x.saturating_sub(1)..(x + 2).min(w) {
                 let i = (y * w + x) * 3;
-                (0..3).for_each(|c| sum[c] += u32::from(self.frames[0].1[i + c]));
+                (0..3).for_each(|c| sum[c] += u32::from(self.color[i + c]));
                 sum[3] += 1;
             }
         }
         [0, 1, 2].map(|c| (sum[c] / sum[3]) as u8)
     }
 
-    /// The most colorful place, as a first guess for the color to replace.
-    pub fn strongest(&self) -> Rgb {
-        let rate = |c: &&[u8; 3]| c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0);
-        let best = self.frames[0].1.as_chunks::<3>().0.iter().max_by_key(rate);
-        best.copied().unwrap_or_default()
-    }
-
     /// The picture itself, only the part that is seen, as red, green, blue.
     pub fn original(&self, seen: Crop, size: (usize, usize)) -> Vec<u8> {
-        let Samples { light, color } = self.points(0, size, size, seen);
+        let Samples { light, color } = self.points(size, size, seen);
         light
             .iter()
             .zip(&color)
@@ -120,20 +174,18 @@ impl Source {
             .collect()
     }
 
-    fn samples(&self, frame: usize, want: &Want, seen: Crop) -> Samples {
+    fn samples(&self, want: &Want, seen: Crop) -> Samples {
         let cells = (want.cols, want.rows);
-        self.points(frame, (want.cols * 2, want.rows * 4), cells, seen)
+        self.points((want.cols * 2, want.rows * 4), cells, seen)
     }
 
     /// Brightness and color in these numbers of columns and rows.
     fn points(
         &self,
-        frame: usize,
         light_size: (usize, usize),
         color_size: (usize, usize),
         seen: Crop,
     ) -> Samples {
-        let (light, color) = &self.frames[frame];
         let part = |w: usize, h: usize| Crop {
             x: seen.x * w as f64,
             y: seen.y * h as f64,
@@ -142,13 +194,13 @@ impl Source {
         };
         let (w, h) = (self.width, self.height);
         let mut fine = Shrink::<1>::new(part(w, h), w, light_size);
-        light
+        self.light
             .chunks(w)
             .enumerate()
             .for_each(|(y, row)| fine.row(y, row));
         let (w, h) = (w / 2, h / 4);
         let mut coarse = Shrink::<3>::new(part(w, h), w, color_size);
-        color
+        self.color
             .chunks(w * 3)
             .enumerate()
             .for_each(|(y, row)| coarse.row(y, row));
@@ -234,65 +286,79 @@ pub fn arrange(
     }
 }
 
-/// The wallpaper as it will look, `size` pixels large, as red, green, blue.
-pub fn draw(
-    source: &Source,
-    wall: &Wall,
-    screen: (usize, usize),
-    dim: u32,
-    size: (usize, usize),
-) -> windows::core::Result<Vec<u8>> {
-    let (cols, rows, shape) = wall.grid(screen);
-    let cell = CELLS[wall.size];
-    let want = Want {
-        cols,
-        rows,
-        shape,
-        focus: wall.focus,
-    };
-    let seen = wall.visible(screen);
-    let survey: Vec<Samples> = (0..source.frames.len())
-        .map(|i| source.samples(i, &want, seen))
-        .collect();
-    let look = Look {
-        set: wall.set,
-        colors: match wall.mode {
-            Mode::Plain => Colors::Mono,
-            Mode::Original => Colors::Original,
-            Mode::Selective => Colors::Selective(wall.zones(screen)),
-        },
-        contrast: wall.contrast,
-        text: TEXT,
-        background: BACKGROUND,
-    };
-    let mut painter = Painter::new(look, (cols, rows), cell, &survey)?;
-    let palette = dimmed(painter.palette(), dim);
-    let drawing = Drawing {
-        cell,
-        cols,
-        set: wall.set,
-        ink: &wall.set.ink(cell)?,
-        cells: painter.paint(&survey[0]),
-        palette: &palette,
-    };
-    // The grid may stick out over the screen by part of a cell.
-    let all = Crop {
-        x: 0.0,
-        y: 0.0,
-        w: screen.0 as f64,
-        h: screen.1 as f64,
-    };
-    let mut shrink = Shrink::<4>::new(all, cols * cell.0, size);
-    let mut line = Vec::new();
-    for y in 0..screen.1 {
-        drawing.line(y, &mut line);
-        shrink.row(y, &line);
+/// Draws pictures of one file with one look. What belongs to all of them is
+/// prepared once, as for the wallpaper itself.
+pub struct Brush {
+    painter: Painter,
+    palette: Palette,
+    want: Want,
+    seen: Crop,
+    mosaic: Mosaic,
+}
+
+impl Brush {
+    /// Pictures of `size` pixels. An old brush saves work.
+    pub fn new(
+        source: &Source,
+        wall: &Wall,
+        screen: (usize, usize),
+        dim: u32,
+        size: (usize, usize),
+        old: Option<Brush>,
+    ) -> windows::core::Result<Self> {
+        let (cols, rows, shape) = wall.grid(screen);
+        let cell = CELLS[wall.size];
+        let want = Want {
+            cols,
+            rows,
+            shape,
+            focus: wall.focus,
+        };
+        let seen = wall.visible(screen);
+        let survey: Vec<Samples> = source
+            .frames
+            .iter()
+            .map(|f| f.samples(&want, seen))
+            .collect();
+        let look = Look {
+            set: wall.set,
+            colors: match wall.mode {
+                Mode::Plain => Colors::Mono,
+                Mode::Original => Colors::Original,
+                Mode::Selective => Colors::Selective(wall.zones(screen)),
+            },
+            contrast: wall.contrast,
+            text: TEXT,
+            background: BACKGROUND,
+        };
+        let painter = Painter::new(look, (cols, rows), cell, &survey)?;
+        let ink = wall.set.ink(cell)?;
+        let plan = Plan {
+            cell,
+            cols,
+            screen,
+            size,
+        };
+        // The shrunken characters stay if only colors or contrast changed.
+        let mosaic = old
+            .map(|b| b.mosaic)
+            .filter(|m| m.fits(&plan, &ink))
+            .unwrap_or_else(|| Mosaic::new(plan, ink, wall.set.count()));
+        Ok(Self {
+            palette: dimmed(painter.palette(), dim),
+            painter,
+            want,
+            seen,
+            mosaic,
+        })
     }
-    Ok(shrink
-        .finish()
-        .iter()
-        .flat_map(|p| [p[2], p[1], p[0]].map(|v| v.round() as u8))
-        .collect())
+
+    /// The wallpaper as it will look, as red, green, blue.
+    pub fn draw(&mut self, points: &Points) -> Vec<u8> {
+        let samples = points.samples(&self.want, self.seen);
+        self.mosaic
+            .draw(self.painter.paint(&samples), &self.palette)
+    }
 }
 
 #[cfg(test)]
@@ -327,8 +393,8 @@ mod tests {
     #[test]
     fn preview_shows_the_picture() {
         let source = source();
-        assert_eq!(source.color_at(0.1, 0.5), [0, 0, 102]);
-        assert_eq!(source.color_at(1.0, 1.0), [255, 51, 51]);
+        assert_eq!(source.first().color_at(0.1, 0.5), [0, 0, 102]);
+        assert_eq!(source.first().color_at(1.0, 1.0), [255, 51, 51]);
         assert_eq!(source.strongest(), [255, 51, 51]);
         let mut wall = Wall {
             shape: 2.0,
@@ -344,7 +410,8 @@ mod tests {
             let i = (100 * 400 + x) * 3;
             [rgb[i], rgb[i + 1], rgb[i + 2]]
         };
-        let rgb = draw(&source, &wall, (1600, 800), 0, size).unwrap();
+        let mut brush = Brush::new(&source, &wall, (1600, 800), 0, size, None).unwrap();
+        let rgb = brush.draw(source.first());
         assert_eq!(rgb.len(), 400 * 200 * 3);
         assert!(
             at(&rgb, 300)[1] > 200 && at(&rgb, 300)[0] < 20,
@@ -354,12 +421,38 @@ mod tests {
         assert!(at(&rgb, 100).iter().all(|v| *v < 60), "{:?}", at(&rgb, 100));
         // Half as bright, and only the right part of the picture.
         wall.focus = (1.0, 0.5);
-        let rgb = draw(&source, &wall, (400, 800), 50, (100, 200)).unwrap();
+        let mut brush = Brush::new(&source, &wall, (400, 800), 50, (100, 200), None).unwrap();
+        let rgb = brush.draw(source.first());
         assert!(
             (100..140).contains(&rgb[(100 * 100 + 10) * 3 + 1]),
             "{:?}",
             &rgb[30030..30033]
         );
+    }
+
+    #[test]
+    fn films_arrive_picture_by_picture() {
+        let picture = |v: f32| Samples {
+            light: vec![v; 16],
+            color: vec![[v, 0.0, 0.0]; 2],
+        };
+        let mut sent = Vec::new();
+        send_size(&mut sent, (4, 4)).unwrap();
+        send_picture(&mut sent, &picture(0.0)).unwrap();
+        send_picture(&mut sent, &picture(1.0)).unwrap();
+        let mut from = &sent[..];
+        let size = receive_size(&mut from).unwrap();
+        assert_eq!(size, (4, 4));
+        let mut next = || Points::receive(&mut from, size).map(|p| p.color_at(0.5, 0.5));
+        assert_eq!(next(), Some([0, 0, 0]));
+        assert_eq!(next(), Some([255, 0, 0]));
+        assert_eq!(next(), None);
+        // Sizes that nothing sends are refused before memory is taken for them.
+        for size in [(0, 4), (4, 6), (1 << 20, 4)] {
+            let mut sent = Vec::new();
+            send_size(&mut sent, size).unwrap();
+            assert_eq!(receive_size(&mut &sent[..]), None);
+        }
     }
 
     #[test]
@@ -371,8 +464,8 @@ mod tests {
             w: 0.5,
             h: 1.0,
         };
-        let left = source.original(half(0.0), (20, 20));
-        let right = source.original(half(0.5), (20, 20));
+        let left = source.first().original(half(0.0), (20, 20));
+        let right = source.first().original(half(0.5), (20, 20));
         assert_eq!((left.len(), right.len()), (1200, 1200));
         // Blue and red, as bright as the points say.
         assert!(left[2] > left[0] + 60 && right[0] > right[2] + 60);

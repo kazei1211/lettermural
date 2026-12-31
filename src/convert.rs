@@ -9,6 +9,7 @@ use crate::preview::{self, Drawing};
 use crate::settings::{BACKGROUND, CELLS, MAX_ZONES, TEXT, color};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFStartup};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::JobObjects::*;
@@ -23,6 +24,11 @@ pub const USAGE: &str =
   Colors as RRGGBB, shares and tolerance from 0 to 1. Up to 8 --accent, the first one wins.";
 
 const MAX_SECONDS: f64 = 60.0;
+/// Longest side of the pictures of a film: twice the columns of the smallest
+/// letters on a large screen, more would not be seen in the preview.
+const LIVE: usize = 960;
+/// How far a film may be late and still catch up.
+const BEHIND: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 struct Order {
@@ -288,6 +294,70 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
 /// to the settings window. Of a video some pictures of the part that will play.
 pub fn look(args: impl Iterator<Item = String>) -> Result<()> {
     look_at(args).map_err(plain)
+}
+
+/// `letterpane film FROM START FPS`: the part that will play, again and again, for
+/// the live preview. Ends when nobody reads it any more; as long as the reader
+/// takes nothing it waits and costs nothing.
+pub fn film(args: impl Iterator<Item = String>) -> Result<()> {
+    film_of(args).map_err(plain)
+}
+
+fn film_of(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let usage = "letterpane film FROM START FPS";
+    let from = PathBuf::from(args.next().ok_or(usage)?);
+    let start: f64 = args.next().ok_or(usage)?.parse()?;
+    let fps: u8 = args.next().ok_or(usage)?.parse()?;
+    if !(1..=60).contains(&fps) || !(0.0..1e6).contains(&start) {
+        return Err(usage.into());
+    }
+    limit()?;
+    prepare()?;
+    if media::kind(&from)? != Kind::Mp4 {
+        return Err("Only videos move.".into());
+    }
+    let start = (start * SECOND as f64) as i64;
+    let step = SECOND / i64::from(fps);
+    let mut video = Video::open(&from, true)
+        .and_then(|mut v| {
+            v.seek(start)?;
+            v.step(start)?;
+            Ok(v)
+        })
+        .or_else(|_| Video::open(&from, false))?;
+    // It plays in real time, which already limits the work.
+    video.pace = f64::INFINITY;
+    let size = preview::small(video.size(), LIVE);
+    let want = Want {
+        cols: size.0 / 2,
+        rows: size.1 / 4,
+        shape: video.size().0 / video.size().1,
+        focus: (0.5, 0.5),
+    };
+    let part = (video.length - start).min((MAX_SECONDS * SECOND as f64) as i64);
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    preview::send_size(&mut out, size)?;
+    let mut due = Instant::now();
+    loop {
+        video.seek(start)?;
+        let mut sent = false;
+        for i in 0..(part / step).max(1) {
+            match video.step(start + i * step)? {
+                Step::New => {
+                    preview::send_picture(&mut out, &video.samples(&want)?)?;
+                    sent = true;
+                }
+                Step::Same => {}
+                Step::End => break,
+            }
+            // After a pause it goes on from here instead of catching up.
+            due = (due + Duration::from_secs(1) / u32::from(fps)).max(Instant::now() - BEHIND);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        if !sent {
+            return Err("The video contains no pictures.".into());
+        }
+    }
 }
 
 fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {

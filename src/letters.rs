@@ -171,8 +171,11 @@ impl Painter {
             vec![]
         };
         let mut light: Vec<f32> = survey.iter().flat_map(|s| &s.light).copied().collect();
-        light.sort_unstable_by(f32::total_cmp);
-        let at = |share: f32| light.get((light.len() as f32 * share) as usize).copied();
+        // The value a sorted list would hold there, without sorting it.
+        let mut at = |share: f32| {
+            let i = (light.len() as f32 * share) as usize;
+            (i < light.len()).then(|| *light.select_nth_unstable_by(i, f32::total_cmp).1)
+        };
         let (low, high) = (at(0.02).unwrap_or(0.0), at(0.98).unwrap_or(1.0));
         // A nearly even picture would only show its noise.
         let (low, high) = if high - low > 0.05 {

@@ -4,7 +4,7 @@
 use crate::glyphs::Set;
 use crate::letters::Rgb;
 use crate::play::Result;
-use crate::preview::{self, Source};
+use crate::preview::{self, Brush, Points, Source};
 use crate::settings::{
     self, CELLS, MAX_ZONES, MOST_TOLERANCE, Made, Mode, RED, Settings, Spot, Wall,
 };
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
 use windows::Win32::System::Com::*;
@@ -80,6 +80,114 @@ struct Job {
     size: (usize, usize),
     /// Size of the original beside it.
     small: (usize, usize),
+    /// The film whose pictures are shown, if one plays or played.
+    film: Option<u64>,
+}
+
+/// What the painting thread gets.
+enum Message {
+    Job(Job),
+    Picture(u64, Arc<Points>),
+}
+
+/// The video as it plays in the preview, read by its own limited process.
+struct Film {
+    number: u64,
+    /// Which file from where, and pictures per second.
+    of: (Key, u8),
+    state: Arc<Reel>,
+}
+
+#[derive(Default)]
+struct Reel {
+    /// Whether it runs, and whether it is over. While it stands nothing is
+    /// read, and the process waits.
+    runs: Mutex<(bool, bool)>,
+    changed: Condvar,
+    child: Mutex<Option<Child>>,
+    /// The picture that is seen, to pick colors from.
+    seen: Mutex<Option<Arc<Points>>>,
+}
+
+impl Film {
+    fn new(number: u64, of: (Key, u8), jobs: mpsc::Sender<Message>) -> Self {
+        let state = Arc::new(Reel::default());
+        let film = Self {
+            number,
+            of: of.clone(),
+            state: state.clone(),
+        };
+        // A film that cannot be read leaves the still picture.
+        std::thread::spawn(move || state.play(number, &of, &jobs));
+        film
+    }
+
+    fn run(&self, on: bool) {
+        if let Ok(mut runs) = self.state.runs.lock()
+            && runs.0 != on
+        {
+            runs.0 = on;
+            self.state.changed.notify_all();
+        }
+    }
+}
+
+impl Drop for Film {
+    fn drop(&mut self) {
+        if let Ok(mut runs) = self.state.runs.lock() {
+            runs.1 = true;
+            self.state.changed.notify_all();
+        }
+        self.state.kill();
+    }
+}
+
+impl Reel {
+    fn kill(&self) {
+        if let Some(mut child) = self.child.lock().ok().and_then(|mut c| c.take()) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Waits while the film stands. False when it is over.
+    fn goes_on(&self) -> bool {
+        let Ok(runs) = self.runs.lock() else {
+            return false;
+        };
+        self.changed
+            .wait_while(runs, |(on, over)| !*on && !*over)
+            .is_ok_and(|runs| !runs.1)
+    }
+
+    fn play(
+        &self,
+        number: u64,
+        ((path, start), fps): &(Key, u8),
+        jobs: &mpsc::Sender<Message>,
+    ) -> Option<()> {
+        if !self.goes_on() {
+            return None;
+        }
+        let start = f64::from_bits(*start).to_string();
+        let args = ["film", &path.to_string_lossy(), &start, &fps.to_string()];
+        let mut child = program(&args).ok()?.stderr(Stdio::null()).spawn().ok()?;
+        let mut out = child.stdout.take()?;
+        *self.child.lock().ok()? = Some(child);
+        let size = preview::receive_size(&mut out);
+        while let Some(size) = size
+            && self.goes_on()
+            && let Some(points) = Points::receive(&mut out, size)
+        {
+            let points = Arc::new(points);
+            *self.seen.lock().ok()? = Some(points.clone());
+            if jobs.send(Message::Picture(number, points)).is_err() {
+                break;
+            }
+        }
+        self.kill();
+        None
+    }
 }
 
 /// A press in the preview: where, and what was there before.
@@ -240,7 +348,13 @@ struct App {
     past: Vec<Settings>,
     /// Name and time of the last change: one drag is one step to undo.
     last: (&'static str, Instant),
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Message>,
+    /// The live preview: wanted, and the film that plays.
+    live: bool,
+    film: Option<Film>,
+    films: u64,
+    /// Whether the window is in front; behind others nothing plays.
+    front: bool,
     apply: Option<Arc<Work>>,
     trouble: Option<String>,
     zones: Rc<VecModel<Frame>>,
@@ -512,8 +626,35 @@ impl App {
         self.show();
     }
 
+    /// Starts, stops or ends the film, whatever fits now.
+    fn play(&mut self) {
+        let video = self.source().is_some_and(|s| s.length > 0.0);
+        let of = (video && self.live).then(|| (self.key(), self.wall().fps));
+        if self.film.as_ref().map(|f| &f.of) != of.as_ref() {
+            self.film = None;
+            if let Some(of) = of {
+                self.films += 1;
+                self.film = Some(Film::new(self.films, of, self.jobs.clone()));
+            }
+        }
+        // Stands still for a hand that picks a color, and does not compete with
+        // the conversion.
+        let on = self.front && self.tool != 1 && self.apply.is_none() && self.reading.is_none();
+        if let Some(film) = &self.film {
+            film.run(on);
+        }
+    }
+
+    /// The picture that is seen: of the film, or the still one.
+    fn points(&self) -> Option<Arc<Points>> {
+        let film = self.film.as_ref();
+        film.and_then(|f| f.state.seen.lock().ok()?.clone())
+            .or_else(|| self.source().map(|s| s.first().clone()))
+    }
+
     /// Everything the window shows, from what is known.
     fn show(&mut self) {
+        self.play();
         let Some(ui) = self.ui.upgrade() else { return };
         let (source, wall) = (self.source(), self.wall());
         let selective = wall.mode == Mode::Selective;
@@ -537,6 +678,7 @@ impl App {
         ui.set_speed(i32::from(wall.fps < 15));
         let length = source.as_ref().map_or(0.0, |s| s.length);
         ui.set_video(length > 0.0);
+        ui.set_live(self.live);
         ui.set_begin(wall.start as f32);
         ui.set_start_most((length - 60.0).max(0.0) as f32);
         ui.set_start_text(format!("{} of {}", time(wall.start), time(length)).into());
@@ -602,14 +744,15 @@ impl App {
             ui.set_original_h(small.1 as f32 / scale);
             ui.set_original_below(below);
             if let Some(source) = source {
-                let _ = self.jobs.send(Job {
+                let _ = self.jobs.send(Message::Job(Job {
                     source,
                     wall: self.wall().clone(),
                     screen: self.screen(),
                     dim: self.s.dim,
                     size,
                     small,
-                });
+                    film: self.film.as_ref().map(|f| f.number),
+                }));
             }
         }
     }
@@ -769,8 +912,8 @@ impl App {
         let on = (seen.x + x * seen.w, seen.y + y * seen.h);
         if kind == 0 {
             if self.tool == 1 {
-                if let Some(source) = self.source() {
-                    let pick = source.color_at(on.0, on.1);
+                if let Some(points) = self.points() {
+                    let pick = points.color_at(on.0, on.1);
                     self.tool = 0;
                     self.change_spot("pick", |s| repick(s, pick));
                 }
@@ -1131,28 +1274,51 @@ fn clean(s: &Settings) {
     }
 }
 
-/// Paints the newest state and skips what is already out of date.
-fn painter(jobs: mpsc::Receiver<Job>, ui: slint::Weak<Main>) {
-    // The original changes only with the file, the part and the size.
-    let mut last: Option<(Arc<Source>, Crop, (usize, usize))> = None;
-    while let Ok(mut job) = jobs.recv() {
-        while let Ok(newer) = jobs.try_recv() {
-            job = newer;
+/// Paints the newest state and the newest picture of the film, and skips what is
+/// already out of date.
+fn painter(inbox: mpsc::Receiver<Message>, ui: slint::Weak<Main>) {
+    let mut job: Option<(Job, Brush)> = None;
+    let mut film: Option<(u64, Arc<Points>)> = None;
+    // The original changes only with the picture, the part and the size.
+    let mut last: Option<(Arc<Points>, Crop, (usize, usize))> = None;
+    while let Ok(first) = inbox.recv() {
+        let mut new = None;
+        for message in std::iter::once(first).chain(inbox.try_iter()) {
+            match message {
+                Message::Job(j) => new = Some(j),
+                Message::Picture(number, points) => film = Some((number, points)),
+            }
         }
-        let seen = job.wall.visible(job.screen);
-        if !last
-            .as_ref()
-            .is_some_and(|(s, c, n)| Arc::ptr_eq(s, &job.source) && *c == seen && *n == job.small)
-        {
-            let rgb = job.source.original(seen, job.small);
-            let size = job.small;
-            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_original(image(&rgb, size)));
-            last = Some((job.source.clone(), seen, job.small));
+        if let Some(new) = new {
+            let old = job.take().map(|(_, brush)| brush);
+            job = Brush::new(&new.source, &new.wall, new.screen, new.dim, new.size, old)
+                .ok()
+                .map(|brush| (new, brush));
         }
-        let Ok(rgb) = preview::draw(&job.source, &job.wall, job.screen, job.dim, job.size) else {
+        let Some((job, brush)) = &mut job else {
             continue;
         };
-        let _ = ui.upgrade_in_event_loop(move |ui| ui.set_picture(image(&rgb, job.size)));
+        let points = match &film {
+            Some((number, points)) if job.film == Some(*number) => points,
+            _ => job.source.first(),
+        };
+        let (seen, small, size) = (job.wall.visible(job.screen), job.small, job.size);
+        let mut original = None;
+        if !last
+            .as_ref()
+            .is_some_and(|(p, c, n)| Arc::ptr_eq(p, points) && *c == seen && *n == small)
+        {
+            original = Some(points.original(seen, small));
+            last = Some((points.clone(), seen, small));
+        }
+        let rgb = brush.draw(points);
+        // Both at once, so that the window is painted once.
+        let _ = ui.upgrade_in_event_loop(move |ui| {
+            if let Some(original) = original {
+                ui.set_original(image(&original, small));
+            }
+            ui.set_picture(image(&rgb, size));
+        });
     }
 }
 
@@ -1266,7 +1432,7 @@ pub fn run() -> Result<()> {
     let ui = Main::new()?;
     ui.set_curtain(image(&settings::BACKGROUND, (1, 1)));
     ui.set_covered(curtain.is_some());
-    let (jobs, inbox) = mpsc::channel();
+    let (jobs, inbox) = mpsc::channel::<Message>();
     let weak = ui.as_weak();
     std::thread::spawn(move || painter(inbox, weak));
     let zones = Rc::new(VecModel::default());
@@ -1294,6 +1460,10 @@ pub fn run() -> Result<()> {
         past: Vec::new(),
         last: ("", Instant::now()),
         jobs,
+        live: !still,
+        film: None,
+        films: 0,
+        front: false,
         apply: None,
         trouble: None,
         zones,
@@ -1351,6 +1521,13 @@ fn connect(ui: &Main) {
             return EventResult::PreventDefault;
         }
         match event {
+            WindowEvent::Focused(front) => {
+                with(|a| {
+                    a.front = *front;
+                    a.play();
+                });
+                return EventResult::Propagate;
+            }
             WindowEvent::HoveredFile(_) => with(|a| a.dropping(true)),
             WindowEvent::HoveredFileCancelled => with(|a| a.dropping(false)),
             WindowEvent::DroppedFile(path) => with(|a| {
@@ -1404,6 +1581,12 @@ fn connect(ui: &Main) {
     ui.on_set_contrast(|v| with(|a| a.change("contrast", |w, _| w.contrast = v / 100.0)));
     ui.on_set_dim(|v| with(|a| a.change("dim", |_, dim| *dim = v as u32)));
     ui.on_set_speed(|i| with(|a| a.change("speed", |w, _| w.fps = if i == 0 { 15 } else { 10 })));
+    ui.on_set_live(|| {
+        with(|a| {
+            a.live = !a.live;
+            a.show();
+        })
+    });
     ui.on_set_start(|v| {
         with(|a| {
             // The old picture stays until the hand lets go.

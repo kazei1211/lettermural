@@ -181,6 +181,8 @@ pub struct Video {
     pub length: i64,
     opened: Instant,
     decoded: f64,
+    /// Pixels per second it may decode.
+    pub pace: f64,
 }
 
 struct Frame {
@@ -279,6 +281,7 @@ impl Video {
                 length,
                 opened: Instant::now(),
                 decoded: 0.0,
+                pace: PIXELS_PER_SECOND,
             })
         }
     }
@@ -367,7 +370,7 @@ impl Video {
 
     fn read(&mut self) -> Result<()> {
         while self.next.is_none() && !self.ended {
-            let due = Duration::from_secs_f64(self.decoded / PIXELS_PER_SECOND);
+            let due = Duration::from_secs_f64(self.decoded / self.pace);
             std::thread::sleep(due.saturating_sub(self.opened.elapsed()));
             self.decoded += (self.layout.area.2 * self.layout.area.3) as f64;
             let (mut flags, mut time, mut sample) = (0, 0, None);

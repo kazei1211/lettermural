@@ -9,6 +9,7 @@ Start `letterpane` without a command. Drop in a picture or video, adjust it in t
 - Files are opened only by separate processes with limits on memory and processor. The original stays where it is.
 - Settings and converted wallpapers: `%LOCALAPPDATA%\Letterpane`. "Start with Windows" adds one entry for the current user.
 - `letterpane start` plays what was applied last.
+- The preview of a video plays while the window is in front; "Live preview" turns that off.
 - The small "Original" beside the preview shows the same part of the file, for a video the same moment.
 - The first start plays a short opening (2 s), later ones only its end (0.45 s); any key, click or dropped file ends it. Reading, converting and putting it on the desktop share one tile animation with the share done. With Windows' "Animation effects" off there is no opening and the tiles stand still.
 

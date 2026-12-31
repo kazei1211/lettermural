@@ -47,6 +47,8 @@ public static class Win {
     for (int i = 1; i <= 8; i++) { PostMessage(w, 0x200, (IntPtr)1, At(x + (x2 - x) * i / 8, y + (y2 - y) * i / 8)); System.Threading.Thread.Sleep(15); }
     PostMessage(w, 0x202, IntPtr.Zero, At(x2, y2)); System.Threading.Thread.Sleep(60);
   }
+  // Tells the window that it is in front, without taking the focus from anyone.
+  public static void Front(IntPtr w, bool on) { PostMessage(w, 0x86, (IntPtr)(on ? 1 : 0), IntPtr.Zero); PostMessage(w, on ? 0x7u : 0x8u, IntPtr.Zero, IntPtr.Zero); }
   public static void Leave(IntPtr w) { PostMessage(w, 0x200, IntPtr.Zero, At(4, 4)); }
   public static void Key(IntPtr w, int key) { PostMessage(w, 0x100, (IntPtr)key, (IntPtr)1); PostMessage(w, 0x101, (IntPtr)key, (IntPtr)(unchecked((int)0xC0000001))); System.Threading.Thread.Sleep(40); }
 }

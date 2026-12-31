@@ -145,6 +145,16 @@ try {
         Check 'shows that it reads, without a number' ($seen -and $number -le 0)
         Check 'reads a video' (Wait-Text $o '*Start of the 60 seconds*' 15000)
         Start-Sleep -Milliseconds 700; Check 'reading ends' (-not (Get-Progress $o))
+        # The live preview: only while the window is in front. It is told so, nobody loses the focus.
+        $reads = { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($o.Process.Id)" | Where-Object CommandLine -like '* film *') }
+        $moves = { $a = [Win]::Shot($o.Window); Start-Sleep -Milliseconds 600; $b = [Win]::Shot($o.Window); [Win]::Differ($a, $b); $a.Dispose(); $b.Dispose() }
+        [Win]::Front($o.Window, $true); Start-Sleep 2; $on = & $moves; Shoot $o 'live'
+        [Win]::Front($o.Window, $false); Start-Sleep -Milliseconds 500; $away = & $moves
+        [Win]::Front($o.Window, $true); Start-Sleep -Milliseconds 700; $again = & $moves
+        Check 'the preview plays, and stands while the window is behind' ($on -gt 0.002 -and $away -eq 0 -and $again -gt 0.002 -and @(& $reads).Count -eq 1) "$on, $away, $again"
+        Push-Part $o 'Live preview'; Start-Sleep -Milliseconds 500; $off = & $moves
+        Check 'live preview off: a still picture, nothing runs' ($off -eq 0 -and @(& $reads).Count -eq 0) $off
+        Push-Part $o 'Live preview'; Start-Sleep 1; $film = @(& $reads)[0].ProcessId
         Push-Part $o 'Apply'; $t = [Diagnostics.Stopwatch]::StartNew()
         while (($number = Get-Percent $o) -lt 2 -and $t.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 50 }
         $busy = $number -ge 2; Shoot $o 'busy'
@@ -160,6 +170,7 @@ try {
         Check 'cancel ends the conversion' ($busy -and $back -and $child -and -not (Get-Process -Id $child.ProcessId -ErrorAction Ignore)) "$ms ms"
         Check 'cancel leaves nothing' (@(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw*').Count -eq 0 -and [Win]::Owner() -eq 0 -and -not (Get-Progress $o))
         $null = Close-Window $o
+        Check 'the film ends with the window' ($film -and -not (Get-Process -Id $film -ErrorAction Ignore))
     }
 
     New-Home 'apply' $file
