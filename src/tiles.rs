@@ -13,6 +13,25 @@ pub const BRIEF: f32 = 0.45;
 /// Seconds in which the block fills up at the end, and then opens.
 pub const FILL: f32 = 0.15;
 pub const LEAVE: f32 = 0.3;
+/// Seconds from the end until the block is full and has rested a moment.
+pub const FULL_BLOCK: f32 = FILL + 0.05;
+/// Seconds in which the full block becomes the word and shows it.
+pub const WORD: f32 = 1.8;
+/// Width of a letter, then its openings: left, top, width, height. In quarters
+/// of a tile, the letters are 24 high and touch.
+type Letter = (i32, &'static [(i32, i32, i32, i32)]);
+const E: Letter = (13, &[(5, 5, 8, 3), (5, 16, 8, 3)]);
+const COMPLETED: [Letter; 9] = [
+    (13, &[(5, 8, 8, 8)]),
+    (13, &[(5, 5, 3, 14)]),
+    (16, &[(4, 6, 3, 18), (9, 6, 3, 18)]),
+    (13, &[(5, 5, 4, 5), (5, 15, 8, 9)]),
+    (13, &[(5, 0, 8, 17)]),
+    E,
+    (13, &[(0, 8, 4, 16), (9, 8, 4, 16)]),
+    E,
+    (13, &[(4, 6, 5, 12), (11, 0, 2, 3), (11, 21, 2, 3)]),
+];
 /// Seconds of each of the four movements.
 const WAVE: f32 = 0.6;
 /// Tiles of the block, and of its picture with the brackets around it.
@@ -378,6 +397,66 @@ impl Field {
         }
     }
 
+    /// The full block becomes COMPLETED: its columns squeeze, then the tiles
+    /// jump and join group by group, and only the openings of the letters stay
+    /// empty. `u` seconds since it was full, `gone` as in `leave`.
+    fn word(&mut self, u: f32, gone: f32) {
+        for (c, r) in places() {
+            if stays(c) <= gone {
+                continue;
+            }
+            let (x, y) = (c as f32, r as f32);
+            let e = ease((u - hash(c >> 1, 52) * 0.06) / 0.2, 2.2);
+            let high = 1.0 - 0.16 * (hash(c >> 1, 50) * 3.0).floor() * e;
+            let off = (hash(c >> 1, 51) - 0.5) * 2.0 * e;
+            let top = 3.0 + (y - 3.0) * high + off * (1.0 - high) * 3.0;
+            let late = hash(c, r + 500) > 0.92;
+            let group = 0.22 + turn(c) * 0.065;
+            let go = group + hash(c, r + 60) * 0.1 + if late { 0.12 } else { 0.0 };
+            let p = (u - go) / 0.16;
+            let color = TONES[r as usize];
+            if p < 0.0 {
+                if !late || u < group {
+                    self.put((x, top, 1.0, high, color, false));
+                }
+            } else if p < 1.0 {
+                let k = ease(p, 2.2);
+                let color = if hash(c, r + 80) < 0.25 {
+                    self.ink
+                } else if hash(c, r + 81) < 0.5 {
+                    TEXT
+                } else {
+                    color
+                };
+                let high = high + (1.0 - high) * k;
+                self.put((x, top + (y - top) * k, 1.0, high, color, false));
+            } else {
+                self.put((x, y, 1.0, 1.0, color, true));
+                self.openings(c, r);
+            }
+        }
+    }
+
+    /// What is empty in this tile, and the thin joint where a letter begins.
+    fn openings(&mut self, c: i32, r: i32) {
+        let mut left = 0;
+        for (wide, holes) in COMPLETED {
+            for (x, y, w, h) in holes {
+                let (from, to) = ((left + x).max(c * 4), (left + x + w).min(c * 4 + 4));
+                let (top, end) = ((*y).max(r * 4), (y + h).min(r * 4 + 4));
+                if from < to && top < end {
+                    let [x, y, w, h] = [from, top, to - from, end - top].map(|v| v as f32 / 4.0);
+                    self.put((x, y, w, h, BACKGROUND, true));
+                }
+            }
+            if left > 0 && left / 4 == c {
+                let joint = (left as f32 / 4.0, r as f32, 0.09, 1.0, BACKGROUND, true);
+                self.put(joint);
+            }
+            left += wide;
+        }
+    }
+
     /// They start thick in the middle and get thin as they move apart.
     fn brackets(&mut self, open: f32) {
         let s = self.size;
@@ -398,17 +477,23 @@ impl Field {
     }
 }
 
+/// When this column goes as the band opens from the middle.
+fn stays(c: i32) -> f32 {
+    (c as f32 + 0.5 - COLS as f32 / 2.0).abs() + hash(c, 7) * 2.0
+}
+
 fn places() -> impl Iterator<Item = (i32, i32)> {
     (0..ROWS).flat_map(|r| (0..COLS).map(move |c| (c, r)))
 }
 
 /// The block for something that takes time, `t` seconds after it appeared.
 /// `share` is what is done, if that is known, `done` the seconds since the end.
-/// `still` leaves out all movement.
+/// `word`: the end shows COMPLETED. `still` leaves out all movement.
 pub fn block(
     t: f32,
     share: Option<f32>,
     done: Option<f32>,
+    word: bool,
     size: i32,
     ink: Rgb,
     still: bool,
@@ -425,7 +510,10 @@ pub fn block(
         ink,
         reach: 1.0 + open * 14.4,
     };
-    if still {
+    let since = done.map_or(-1.0, |d| d - FULL_BLOCK);
+    if word && since >= 0.0 {
+        field.word(if still { WORD } else { since }, -1.0);
+    } else if still {
         for (c, r) in places() {
             let full = match share {
                 _ if done.is_some() => true,
@@ -443,7 +531,10 @@ pub fn block(
             Some(share) => field.known(t, share, done.is_some()),
             None => field.unknown(t),
         }
-        if let Some(done) = done {
+        // Nothing to fill up if everything was done already.
+        if let Some(done) = done
+            && share.is_none_or(|s| s < 1.0)
+        {
             field.fill(done);
         }
     }
@@ -453,7 +544,7 @@ pub fn block(
 
 /// The full block leaves: its whole band opens from the middle, tile by tile.
 /// `p` goes from 0 to 1, `top` is where the block lies in the band.
-pub fn leave(p: f32, band: (i32, i32), top: i32, size: i32, ink: Rgb) -> Image {
+pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, ink: Rgb) -> Image {
     let s = size as f32;
     let half = band.0 as f32 / s / 2.0;
     let gone = ease(p, 1.4) * (half + 3.0);
@@ -472,9 +563,12 @@ pub fn leave(p: f32, band: (i32, i32), top: i32, size: i32, ink: Rgb) -> Image {
         ink,
         reach: COLS as f32,
     };
+    if word {
+        field.word(WORD, gone);
+    }
     for (c, r) in places() {
         let from = (c as f32 + 0.5 - COLS as f32 / 2.0).abs();
-        if from + hash(c, 7) * 2.0 > gone {
+        if !word && stays(c) > gone {
             field.dot(c, r, 1.0, TONES[r as usize]);
         }
         let e = gone - from - hash(c, r) * 2.0;
@@ -673,7 +767,15 @@ mod tests {
         for still in [true, false] {
             for (share, columns) in [(0.0, 0.0), (0.4, 12.0), (0.5, 15.0), (1.0, 30.0)] {
                 for t in 3..40 {
-                    let px = pixels(&block(t as f32 * 0.1, Some(share), None, 10, INK, still));
+                    let px = pixels(&block(
+                        t as f32 * 0.1,
+                        Some(share),
+                        None,
+                        false,
+                        10,
+                        INK,
+                        still,
+                    ));
                     // The rows in the middle, which the pulse does not move away.
                     for (c, r) in (0..COLS).flat_map(|c| [(c, 2), (c, 3)]) {
                         let full = [TONES[r as usize], TEXT].contains(&tile(&px, c, r));
@@ -690,7 +792,7 @@ mod tests {
     fn nothing_lies_outside_the_opening_brackets() {
         for (t, share) in (0..12).flat_map(|t| [(t, None), (t, Some(0.0)), (t, Some(0.5))]) {
             let t = t as f32 * 0.02;
-            let px = pixels(&block(t, share, None, 10, INK, false));
+            let px = pixels(&block(t, share, None, false, 10, INK, false));
             let reach = (1.0 + ease(t / 0.25, 2.2) * 14.4) * 10.0 + 11.0;
             for (i, p) in px.iter().enumerate() {
                 let from = ((i % 340) as f32 - 170.0).abs();
@@ -702,7 +804,7 @@ mod tests {
     #[test]
     fn loop_has_no_seam() {
         for t in [2.41, 3.1, 3.7, 4.3] {
-            let at = |t| pixels(&block(t, None, None, 10, INK, false));
+            let at = |t| pixels(&block(t, None, None, false, 10, INK, false));
             assert!(at(t) == at(t + 4.0 * WAVE), "{t}");
         }
     }
@@ -710,15 +812,57 @@ mod tests {
     #[test]
     fn block_fills_up_and_then_leaves() {
         for share in [None, Some(0.3), Some(1.0)] {
-            let px = pixels(&block(3.0, share, Some(FILL + 0.05), 10, INK, false));
+            let px = pixels(&block(3.0, share, Some(FULL_BLOCK), false, 10, INK, false));
             assert!(places().all(|(c, r)| tile(&px, c, r) == TONES[r as usize]));
         }
         for band in [(340, 124), (2000, 124), (379, 90)] {
-            let at = |p| pixels(&leave(p, band, 8, 10, INK));
-            assert!(at(0.0).iter().all(|p| p.a == 255), "{band:?}");
-            assert!(at(0.5).iter().any(|p| p.a == 0), "{band:?}");
-            assert!(at(1.0).iter().all(|p| p.a == 0), "{band:?}");
+            for word in [false, true] {
+                let at = |p| pixels(&leave(p, band, 8, word, 10, INK));
+                assert!(at(0.0).iter().all(|p| p.a == 255), "{band:?}");
+                assert!(at(0.5).iter().any(|p| p.a == 0), "{band:?}");
+                assert!(at(1.0).iter().all(|p| p.a == 0), "{band:?}");
+            }
         }
+    }
+
+    #[test]
+    fn full_block_becomes_the_word() {
+        let wide: i32 = COMPLETED.iter().map(|l| l.0).sum();
+        assert_eq!(wide, COLS * 4);
+        // Tiles of 40 pixels: a quarter is 10.
+        for (since, still) in [(1.0, false), (WORD, false), (0.0, true)] {
+            let done = Some(FULL_BLOCK + since);
+            let px = pixels(&block(9.0, Some(1.0), done, true, 40, INK, still));
+            let mut left = 0;
+            for (wide, holes) in COMPLETED {
+                for (x, y) in (0..wide).flat_map(|x| (0..24).map(move |y| (x, y))) {
+                    let empty = holes
+                        .iter()
+                        .any(|h| (h.0..h.0 + h.2).contains(&x) && (h.1..h.1 + h.3).contains(&y));
+                    let p = px[((40 + y * 10 + 7) * 34 * 40 + 80 + (left + x) * 10 + 7) as usize];
+                    let color = if empty {
+                        BACKGROUND
+                    } else {
+                        TONES[y as usize / 4]
+                    };
+                    assert_eq!([p.r, p.g, p.b], color, "{since} {left} {x} {y}");
+                }
+                left += wide;
+            }
+        }
+        // Starts as the full block, without a jump.
+        let full = |word| {
+            pixels(&block(
+                9.0,
+                Some(1.0),
+                Some(FULL_BLOCK),
+                word,
+                10,
+                INK,
+                false,
+            ))
+        };
+        assert!(full(true) == full(false));
     }
 
     #[test]

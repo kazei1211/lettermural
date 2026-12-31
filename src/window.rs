@@ -63,6 +63,8 @@ const BEAT: Duration = Duration::from_millis(33);
 /// A shorter wait shows nothing; what is shown stays for a moment.
 const PATIENCE: Duration = Duration::from_millis(300);
 const LEAST: Duration = Duration::from_millis(400);
+/// Work with a known share that took longer ends with a word.
+const LONG: Duration = Duration::from_secs(1);
 
 /// What the preview shows: the file and where a video starts.
 type Key = (PathBuf, u64);
@@ -110,7 +112,9 @@ impl Wait {
     fn step(&mut self, now: Instant, share: Option<Option<f32>>) -> bool {
         match share {
             Some(to) => {
-                self.done = None;
+                if self.done.take().is_some() {
+                    self.since = now;
+                }
                 if self.shown.is_none() && now - self.since >= PATIENCE {
                     self.shown = Some(now);
                 }
@@ -135,9 +139,15 @@ impl Wait {
         }
     }
 
+    /// Whether the end shows the word.
+    fn worded(&self) -> bool {
+        self.share.is_some() && self.done.is_some_and(|d| d - self.since >= LONG)
+    }
+
     /// How far the full block has opened, from 0 to 1. None before that.
     fn leaving(&self, now: Instant) -> Option<f32> {
-        let full = self.done? + Duration::from_secs_f32(tiles::FILL + 0.05);
+        let word = if self.worded() { tiles::WORD } else { 0.0 };
+        let full = self.done? + Duration::from_secs_f32(tiles::FULL_BLOCK + word);
         let from = full.max(self.shown? + LEAST);
         (now >= from).then(|| (now - from).as_secs_f32() / tiles::LEAVE)
     }
@@ -610,6 +620,14 @@ impl App {
             if let Some((words, share)) = waiting {
                 ui.set_wait_text(words.as_str().into());
                 ui.set_wait_percent(share.map_or(-1, |s| (s * 100.0) as i32));
+            } else if let Some(wait) = &self.motion.wait
+                && wait.worded()
+                && wait
+                    .done
+                    .is_some_and(|d| (now - d).as_secs_f32() >= tiles::FULL_BLOCK)
+            {
+                ui.set_wait_text("It is on your desktop".into());
+                ui.set_wait_percent(-1);
             }
             self.draw_block(&ui, now);
         }
@@ -629,15 +647,15 @@ impl App {
         let seconds = |from: Instant| (now - from).as_secs_f32();
         let done = wait.done.map(seconds);
         let still = self.motion.still;
-        let ink = THEMES[self.s.theme].1;
+        let (ink, word) = (THEMES[self.s.theme].1, wait.worded());
         let high = (tiles::BLOCK.1 * size) as f32 / scale;
         let leaving = wait.leaving(now).filter(|_| !still);
         ui.set_block(if let Some(p) = leaving {
             // The space above the block and for the words, see window.slint.
             let band = [ui.get_space_w(), high + 44.0].map(|v| (v * scale) as i32);
-            tiles::leave(p, (band[0], band[1]), (8.0 * scale) as i32, size, ink)
+            tiles::leave(p, (band[0], band[1]), (8.0 * scale) as i32, word, size, ink)
         } else {
-            tiles::block(seconds(shown), wait.share, done, size, ink, still)
+            tiles::block(seconds(shown), wait.share, done, word, size, ink, still)
         });
         ui.set_leaving(leaving.is_some());
         ui.set_block_w((tiles::BLOCK.0 * size) as f32 / scale);
@@ -1419,6 +1437,14 @@ mod tests {
         assert!(!slow.step(at(1011), None));
         slow.still = true;
         assert!(slow.step(at(700), None) && !slow.step(at(711), None));
+        // The word: only after long work whose share was known.
+        for (share, end) in [(None, 5500), (Some(1.0), 7300)] {
+            let mut long = Wait::new(start, false);
+            long.step(at(400), Some(share));
+            assert!(long.step(at(5000), None));
+            assert_eq!(long.worded(), share.is_some());
+            assert!(long.step(at(end - 10), None) && !long.step(at(end + 10), None));
+        }
     }
 
     #[test]
