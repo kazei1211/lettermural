@@ -1,6 +1,6 @@
 [package]
 name = "lettermural"
-version = "0.2.0"
+version = "0.3.0"
 description = "ASCII live wallpaper for Windows from your own pictures and videos"
 repository = "https://github.com/kazei1211/lettermural"
 edition = "2024"
