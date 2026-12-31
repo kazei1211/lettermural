@@ -270,6 +270,19 @@ pub fn home() -> PathBuf {
     })
 }
 
+/// Removes converted wallpapers that are no longer on the desktop.
+pub fn clean(s: &Settings) {
+    for entry in std::fs::read_dir(home()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours =
+            name.starts_with("wall-") && (name.ends_with(".lpw") || name.ends_with(".lpw.part"));
+        if ours && !s.shown.iter().any(|m| m.file == entry.path()) {
+            // Still open in the old wallpaper process: next time.
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 impl Settings {
     pub fn load() -> Self {
         std::fs::read_to_string(home().join("settings.txt"))

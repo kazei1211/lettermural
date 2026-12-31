@@ -1,11 +1,12 @@
 //! `lettermural play`: shows wallpaper files behind the desktop icons, with a
 //! tray icon, and draws nothing while nobody can see it.
 
+use crate::autostart;
 use crate::desktop::{self, Screen};
 use crate::pack::Reader;
 use crate::preview::dimmed;
 use crate::render::{Gpu, Pane};
-use crate::settings::{Settings, lane};
+use crate::settings::{self, Settings, lane};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -422,6 +423,27 @@ pub fn start() -> Result<()> {
         seconds: None,
         ignore_cover: false,
     })
+}
+
+/// `lettermural quit`: ends the running wallpaper, if there is one.
+pub fn quit() -> Result<()> {
+    take_over().map(drop)
+}
+
+/// `lettermural remove`, for uninstalling: no wallpaper, no start with Windows and, with
+/// `all`, no settings and converted wallpapers. Only our own files, whatever else lies there.
+pub fn remove(all: bool) -> Result<()> {
+    quit()?;
+    autostart::set(false)?;
+    if all {
+        settings::clean(&Settings::default());
+        for name in ["settings.txt", "settings.txt.part"] {
+            let _ = std::fs::remove_file(settings::home().join(name));
+        }
+        // Stays if anything else is in it.
+        let _ = std::fs::remove_dir(settings::home());
+    }
+    Ok(())
 }
 
 fn play(o: Order) -> Result<()> {

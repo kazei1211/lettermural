@@ -1534,7 +1534,7 @@ impl App {
             self.apply = None;
             self.motion.wait = None;
             self.trouble = result.err().filter(|_| !work.ended.load(Relaxed));
-            clean(&self.s);
+            settings::clean(&self.s);
             return self.show();
         }
         let before = (std::mem::replace(&mut self.s.shown, made), self.s.shown_dim);
@@ -1557,7 +1557,7 @@ impl App {
                     app.motion.wait = None;
                     app.trouble = Some(e);
                 }
-                clean(&app.s);
+                settings::clean(&app.s);
                 app.show();
             });
         });
@@ -1635,23 +1635,6 @@ fn start() -> std::result::Result<(), String> {
             "The wallpaper cannot be shown yet, it keeps trying. {line}"
         )),
         None => Err(reason(errors)),
-    }
-}
-
-/// Removes converted wallpapers that are no longer on the desktop.
-fn clean(s: &Settings) {
-    for entry in std::fs::read_dir(settings::home())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let ours =
-            name.starts_with("wall-") && (name.ends_with(".lpw") || name.ends_with(".lpw.part"));
-        if ours && !s.shown.iter().any(|m| m.file == entry.path()) {
-            // Still open in the old wallpaper process: next time.
-            let _ = std::fs::remove_file(entry.path());
-        }
     }
 }
 
@@ -1878,7 +1861,7 @@ pub fn run() -> Result<()> {
     let mut s = Settings::load();
     let model = s.walls.first().cloned().unwrap_or_default();
     s.walls.resize(screens.len(), model);
-    clean(&s);
+    settings::clean(&s);
     let still = stands(s.config.motion);
     let curtain = (!still && s.config.opening != 2).then_some(Curtain {
         brief: s.config.opened && s.config.opening == 0,
