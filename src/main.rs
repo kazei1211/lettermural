@@ -21,6 +21,9 @@ mod tiles;
 mod window;
 
 use windows::Win32::System::Console::*;
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 
 /// Shows the output in the console the program was started from. A program
 /// with windows gets none by itself; output sent to a file or program stays.
@@ -34,6 +37,12 @@ fn console() {
 }
 
 fn main() {
+    // Libraries come from Windows only, never from the folder the program lies in, which
+    // may be Downloads. build.rs does the same for those loaded before this line.
+    if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     let mut args = std::env::args().skip(1);
     let command = args.next();
     if command.is_some() {
@@ -43,6 +52,8 @@ fn main() {
         None => window::run(),
         Some("play") => play::run(args),
         Some("start") => play::start(),
+        Some("quit") => play::quit(),
+        Some("remove") => play::remove(args.next().as_deref() == Some("--all")),
         Some("look") => convert::look(args),
         Some("film") => convert::film(args),
         Some("strip") => convert::strip(args),
@@ -52,7 +63,7 @@ fn main() {
         Some("screens") => desktop::print_screens(),
         _ => {
             eprintln!(
-                "lettermural\n{}\n{}\nlettermural screens\n{}",
+                "lettermural\n{}\n{}\nlettermural start | screens | quit | remove [--all]\n{}",
                 play::USAGE,
                 convert::USAGE,
                 scene::USAGE

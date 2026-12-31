@@ -35,9 +35,13 @@ fn compile(source: &[u8], entry: &str, target: &str) -> Vec<u8> {
 fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("ui/window.slint", config).expect("ui/window.slint");
+    // Libraries of Windows from its own folder only (LOAD_LIBRARY_SEARCH_SYSTEM32).
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rerun-if-changed=ui/icon.ico");
     winresource::WindowsResource::new()
         .set_icon("ui/icon.ico")
+        .set("ProductName", "Lettermural")
+        .set("LegalCopyright", "GPL-3.0-only")
         .compile()
         .expect("icon");
     println!("cargo:rerun-if-changed=src/grid.hlsl");
