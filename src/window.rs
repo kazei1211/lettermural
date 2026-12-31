@@ -132,6 +132,14 @@ fn drag(from: f32, length: f32, side: i32, by: f32) -> (f32, f32) {
     }
 }
 
+/// Another picked color. A new color that was the picked one stays the picked one.
+fn repick(spot: &mut Spot, pick: Rgb) {
+    if spot.accent == spot.pick {
+        spot.accent = pick;
+    }
+    spot.pick = pick;
+}
+
 /// Something the user waits for.
 struct Wait {
     since: Instant,
@@ -482,15 +490,15 @@ impl App {
                 if new {
                     self.remember("file");
                     // The look stays, what belongs to the old picture goes.
-                    let accent = self.accent();
-                    let pick = source.strongest();
+                    let mut spot = Spot {
+                        pick: self.spot().pick,
+                        accent: self.accent(),
+                        ..Default::default()
+                    };
+                    repick(&mut spot, source.strongest());
                     let wall = &mut self.s.walls[self.now];
                     (wall.path, wall.start, wall.focus) = (key.0, 0.0, (0.5, 0.5));
-                    wall.spots = vec![Spot {
-                        pick,
-                        accent,
-                        ..Default::default()
-                    }];
+                    wall.spots = vec![spot];
                     (self.zone, self.tool) = (0, 0);
                     if self.s.same {
                         self.s.walls.iter_mut().for_each(|w| w.focus = (0.5, 0.5));
@@ -760,7 +768,7 @@ impl App {
                 if let Some(source) = self.source() {
                     let pick = source.color_at(on.0, on.1);
                     self.tool = 0;
-                    self.change_spot("pick", |s| s.pick = pick);
+                    self.change_spot("pick", |s| repick(s, pick));
                 }
                 return;
             }
@@ -1429,7 +1437,7 @@ fn connect(ui: &Main) {
         if let Some(c) = color {
             with(|a| {
                 if a.spot().pick != c {
-                    a.change_spot("pick", |s| s.pick = c);
+                    a.change_spot("pick", |s| repick(s, c));
                 }
             });
         }
@@ -1573,6 +1581,16 @@ mod tests {
         assert!(near(drag(0.2, 0.4, -1, 0.9), (0.6 - MIN_ZONE, MIN_ZONE)));
         assert!(near(drag(0.2, 0.4, 1, 0.9), (0.2, 0.8)));
         assert!(near(drag(0.2, 0.4, 1, -0.9), (0.2, MIN_ZONE)));
+    }
+
+    #[test]
+    fn a_picked_color_that_is_kept_follows_the_next_pick() {
+        let mut spot = Spot::default();
+        repick(&mut spot, [1, 2, 3]);
+        assert_eq!((spot.pick, spot.accent), ([1, 2, 3], RED));
+        spot.accent = spot.pick;
+        repick(&mut spot, [4, 5, 6]);
+        assert_eq!((spot.pick, spot.accent), ([4, 5, 6], [4, 5, 6]));
     }
 
     #[test]

@@ -482,3 +482,109 @@ export component Colors-row inherits VerticalLayout {
         wrap: word-wrap;
     }
 }
+
+// Any color: strength and brightness in a field of tiles, the hue below it.
+export component Picker inherits VerticalLayout {
+    in property <string> name;
+    in property <color> value;
+    callback chosen(color);
+    // Kept here, as black and gray do not know their hue.
+    property <float> hue;
+    property <float> strength;
+    property <float> light;
+    property <color> mixed: hsv(root.hue, root.strength, root.light);
+    function take() {
+        if (root.value != root.mixed) {
+            if (root.value.to-hsv().value > 0) {
+                if (root.value.to-hsv().saturation > 0) {
+                    root.hue = root.value.to-hsv().hue;
+                }
+                root.strength = root.value.to-hsv().saturation;
+            }
+            root.light = root.value.to-hsv().value;
+        }
+    }
+    function mix(strength: float, light: float) {
+        root.strength = clamp(strength, 0, 1);
+        root.light = clamp(light, 0, 1);
+        root.chosen(root.mixed);
+    }
+    init => { root.take(); }
+    changed value => { root.take(); }
+    padding-top: 12px;
+    spacing: 8px;
+    field := Rectangle {
+        height: 112px;
+        accessible-role: slider;
+        accessible-label: root.name + ", strength and brightness. Arrow keys change them.";
+        accessible-value: round(root.strength * 100) + " %, " + round(root.light * 100) + " %";
+        keys := FocusScope {
+            changed has-focus => {
+                if (self.has-focus) {
+                    Seen.look(self.absolute-position.y, self.height);
+                }
+            }
+            key-pressed(event) => {
+                if (event.text == Key.RightArrow) { root.mix(root.strength + 0.02, root.light); return accept; }
+                if (event.text == Key.LeftArrow) { root.mix(root.strength - 0.02, root.light); return accept; }
+                if (event.text == Key.UpArrow) { root.mix(root.strength, root.light + 0.02); return accept; }
+                if (event.text == Key.DownArrow) { root.mix(root.strength, root.light - 0.02); return accept; }
+                reject
+            }
+        }
+        Rectangle {
+            clip: true;
+            // One pixel wider than a tile, so that no line shows between two.
+            for i in 192: Rectangle {
+                x: mod(i, 24) * parent.width / 24;
+                y: floor(i / 24) * parent.height / 8;
+                width: parent.width / 24 + 1px;
+                height: parent.height / 8 + 1px;
+                background: hsv(root.hue, mod(i, 24) / 23, 1 - floor(i / 24) / 7);
+            }
+        }
+        Rectangle {
+            x: root.strength * (parent.width - self.width);
+            y: (1 - root.light) * (parent.height - self.height);
+            width: 14px;
+            height: 14px;
+            border-width: 2px;
+            border-color: Ink.bg;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-width: 2px;
+                border-color: Ink.text;
+                background: root.mixed;
+            }
+        }
+        TouchArea {
+            mouse-cursor: crosshair;
+            function follow() {
+                root.mix((self.mouse-x - 7px) / (self.width - 14px), 1 - (self.mouse-y - 7px) / (self.height - 14px));
+            }
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                    keys.focus();
+                    self.follow();
+                }
+            }
+            moved => { self.follow(); }
+        }
+        if keys.has-focus: Ring { }
+    }
+    Rectangle {
+        height: 14px;
+        clip: true;
+        for i in 36: Rectangle {
+            x: i * parent.width / 36;
+            width: parent.width / 36 + 1px;
+            background: hsv(i * 10, 1, 1);
+        }
+    }
+    Slide {
+        name: root.name + ", hue";
+        high: 359; value: root.hue;
+        moved(v) => { root.hue = v; root.chosen(root.mixed); }
+    }
+}

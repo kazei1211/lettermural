@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Ink, Seen, Words, Stamp, Key-button, Label, Choice, Slide, Check, Colors-row } from "parts.slint";
+import { Ink, Seen, Words, Stamp, Key-button, Label, Choice, Slide, Check, Colors-row, Picker } from "parts.slint";
 
 export struct Frame { x: float, y: float, w: float, h: float }
 
@@ -114,6 +114,7 @@ export component Main inherits Window {
     callback undo();
 
     property <bool> more;
+    property <bool> mixing;
     property <int> seen: Seen.count;
     changed seen => {
         // Bring the focused control into view.
@@ -422,6 +423,14 @@ export component Main inherits Window {
                                     chosen(c) => { root.set-accent(c); }
                                     typed(t) => { root.type-accent(t) }
                                 }
+                                Rectangle { height: 8px; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if !root.all: Key-button { text: "Use picked color"; on: root.accent == root.pick; clicked => { root.set-accent(root.pick); } }
+                                    Key-button { text: "Color picker"; on: root.mixing; clicked => { root.mixing = !root.mixing; } }
+                                }
+                                if root.mixing: Picker { name: "New color"; value: root.accent; chosen(c) => { root.set-accent(c); } }
                             }
                             VerticalLayout {
                                 spacing: 8px;

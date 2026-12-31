@@ -119,7 +119,14 @@ try {
     Push-Part $o 'Limit to a zone'; Move-In $o 0.2 0.2 0.5 0.5
     Push-Part $o 'New color: Blue'; Move-In $o 0.35 0.35 0.55 0.45; Shoot $o 'moved'
     Move-In $o 0.7 0.6 0.8 0.9; Move-In $o 0.1 0.1 0.2 0.2
-    $null = Close-Window $o
+    $pick = Get-Value $o 'Color to replace, six digits and letters'
+    Push-Part $o 'Use picked color'; $kept = Get-Value $o 'New color, six digits and letters'
+    Check 'uses the picked color' ($kept -eq $pick) "$pick, $kept"
+    Push-Part $o 'Color picker'; $b = Get-Box $o 'New color, strength*'
+    $at = [int]($b[0] + $b[2] - 7), [int]($b[1] + 7); [Win]::Drag($o.Window, $at[0] - 60, $at[1] + 30, $at[0], $at[1]); $full = Get-Value $o 'New color, six digits and letters'
+    $h = Get-Box $o 'New color, hue'; $x = [int]($h[0] + 5 + ($h[2] - 10) * 120 / 359); [Win]::Drag($o.Window, $x, $h[1] + 14, $x, $h[1] + 14); $green = Get-Value $o 'New color, six digits and letters'
+    Check 'the color picker reaches full colors and hues' ($full -match '^FF' -and $full -match '00' -and $green -match '^0.FF0.$') "$full, $green"
+    Shoot $o 'picker'; $null = Close-Window $o
     $zone = @((Get-Saved) -match '^zone ')[0].Split(' '); $area = $zone[5..8] | ForEach-Object { [double]$_ }
     $off = (0..3 | ForEach-Object { [math]::Abs($area[$_] - (0.4, 0.3, 0.4, 0.6)[$_]) } | Measure-Object -Maximum).Maximum
     Check 'a zone moves and grows after its color changed' ($off -lt 0.02) ($area -join ' ')
