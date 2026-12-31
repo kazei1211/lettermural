@@ -30,6 +30,10 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PANE: PCWSTR = w!("LetterpanePane");
 const TRAY: u32 = WM_APP;
 const CHECK: Duration = Duration::from_millis(500);
+/// How often Windows is asked about fullscreen programs if nothing points to one.
+const ASK: Duration = Duration::from_secs(10);
+/// After this the start is over, and memory only it needed is given back.
+const STARTED: Duration = Duration::from_secs(3);
 
 // Written by the window procedure, read by the loop; both on the same thread.
 static HAND: AtomicBool = AtomicBool::new(false);
@@ -310,6 +314,58 @@ fn fullscreen() -> bool {
     })
 }
 
+/// Asking Windows takes 10 ms and other programs have to answer too. So it is
+/// asked when another window comes to the front or fills a screen, and once more
+/// at the check after that, as the answer may come late.
+struct Front {
+    seen: (HWND, bool),
+    again: bool,
+    asked: Option<Instant>,
+    busy: bool,
+}
+
+impl Front {
+    fn new() -> Self {
+        Self {
+            seen: (HWND::default(), false),
+            again: false,
+            asked: None,
+            busy: false,
+        }
+    }
+
+    fn check(&mut self, now: Instant, seen: (HWND, bool), ask: impl FnOnce() -> bool) -> bool {
+        let new = seen != self.seen;
+        if new || self.again || self.asked.is_none_or(|a| now - a >= ASK) {
+            self.busy = ask();
+            self.asked = Some(now);
+        }
+        (self.seen, self.again) = (seen, new);
+        self.busy
+    }
+}
+
+/// The window in front, and whether it fills a screen.
+fn front(screens: &[Screen]) -> (HWND, bool) {
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut r = RECT::default();
+        let known = GetWindowRect(window, &mut r).is_ok();
+        let fills = |a: &RECT| {
+            r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom
+        };
+        (window, known && screens.iter().any(|s| fills(&s.area)))
+    }
+}
+
+/// Gives back the memory only the start needed, most of it of the graphics
+/// driver. What is still used comes back by itself.
+fn tidy() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 struct Film {
     reader: Reader,
     due: Instant,
@@ -435,6 +491,7 @@ fn play(o: Order) -> Result<()> {
     // Explorer moves its windows some time after it announces new screens.
     let mut settle: Option<Instant> = None;
     let mut retry = Duration::from_secs(1);
+    let (mut screen_filler, mut started) = (Front::new(), None);
     let (mut drawn, mut same, mut built) = (0u32, 0u32, 0u32);
     while !QUIT.load(Relaxed) && end.is_none_or(|e| Instant::now() < e) {
         let now = Instant::now();
@@ -467,6 +524,7 @@ fn play(o: Order) -> Result<()> {
                     Ok(new) => {
                         wall = Some(new);
                         built += 1;
+                        started = Some(now + STARTED);
                         retry = Duration::from_secs(1);
                         say(&format!("ready: {} screens", screens.len()));
                     }
@@ -491,7 +549,7 @@ fn play(o: Order) -> Result<()> {
                     pane.raise(host);
                 }
             }
-            busy = !o.ignore_cover && fullscreen();
+            busy = !o.ignore_cover && screen_filler.check(now, front(&screens), fullscreen);
             covered = if o.ignore_cover {
                 vec![false; screens.len()]
             } else {
@@ -499,6 +557,9 @@ fn play(o: Order) -> Result<()> {
             };
         }
         let Some(w) = &mut wall else { continue };
+        if started.take_if(|s| now >= *s).is_some() {
+            tidy();
+        }
 
         let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
         let frozen = w.gpu.software || remote || films.iter().all(|f| f.still);
@@ -517,6 +578,9 @@ fn play(o: Order) -> Result<()> {
         }
 
         let mut next = settle;
+        if let Some(s) = started {
+            next = Some(next.map_or(s, |n| n.min(s)));
+        }
         let mut sooner = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
         if let Some(end) = end {
             sooner(end);
@@ -585,6 +649,32 @@ mod tests {
         // A month in frames of the fastest file still fits.
         let month = Duration::from_secs(31 * 86400);
         assert!(next_frame(month, 60) > month);
+    }
+
+    #[test]
+    fn windows_is_asked_only_if_something_changed() {
+        let start = Instant::now();
+        let mut front = Front::new();
+        let (a, b) = (HWND(1 as _), HWND(2 as _));
+        let mut asked = |ms: u64, seen, answer| {
+            let mut asked = false;
+            let busy = front.check(start + Duration::from_millis(ms), seen, || {
+                asked = true;
+                answer
+            });
+            (asked, busy)
+        };
+        assert_eq!(asked(0, (a, false), false), (true, false));
+        assert_eq!(asked(500, (a, false), false), (true, false));
+        assert_eq!(asked(1000, (a, false), true), (false, false));
+        // The same window fills the screen now; the first answer is too early.
+        assert_eq!(asked(1500, (a, true), false), (true, false));
+        assert_eq!(asked(2000, (a, true), true), (true, true));
+        assert_eq!(asked(2500, (a, true), false), (false, true));
+        assert_eq!(asked(3000, (b, false), false), (true, false));
+        assert_eq!(asked(3500, (b, false), false), (true, false));
+        // Now and then even if nothing points to it.
+        assert_eq!(asked(13_600, (b, false), true), (true, true));
     }
 
     #[test]
