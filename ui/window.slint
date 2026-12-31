@@ -29,6 +29,21 @@ export component Main inherits Window {
     in property <image> picture;
     in property <length> picture-w;
     in property <length> picture-h;
+    in property <image> original;
+    in property <length> original-w;
+    in property <length> original-h;
+    in property <bool> original-below;
+
+    // The opening over everything.
+    in property <bool> covered;
+    in property <image> curtain;
+    // The block of tiles while something takes time; percent -1: not known.
+    in property <bool> waiting;
+    in property <string> wait-text;
+    in property <int> wait-percent;
+    in property <image> block;
+    in property <length> block-w;
+    in property <length> block-h;
     callback open();
     callback resized();
     out property <length> space-w: stage.width;
@@ -89,7 +104,6 @@ export component Main inherits Window {
     in property <string> status;
     in property <bool> trouble;
     in property <bool> busy;
-    in property <float> progress;
     in property <bool> can-undo;
     callback apply();
     callback cancel();
@@ -149,18 +163,21 @@ export component Main inherits Window {
                         horizontal-stretch: 1;
                         min-width: 300px;
                         min-height: 200px;
+                        // Where the preview lies, with the original below or beside it.
+                        property <length> at-x: (self.width - root.picture-w - (root.original-below ? 0px : 12px + max(64px, root.original-w))) / 2;
+                        property <length> at-y: (self.height - root.picture-h - (root.original-below ? 12px + root.original-h : 0px)) / 2;
                         changed width => { root.resized(); }
                         changed height => { root.resized(); }
                         if !root.loaded || root.dropping: Rectangle {
                             border-width: root.dropping ? 2px : 1px;
                             border-color: root.dropping ? Ink.text : Ink.divider;
                             background: Ink.bg;
-                            VerticalLayout {
+                            if root.dropping || !root.loading: VerticalLayout {
                                 alignment: center;
                                 spacing: 16px;
                                 padding: 24px;
                                 Words {
-                                    text: root.dropping ? "Release to open the file" : root.loading ? "Reading the file…" : "Drop a picture or video here";
+                                    text: root.dropping ? "Release to open the file" : "Drop a picture or video here";
                                     font-size: 20px;
                                     font-weight: 700;
                                     horizontal-alignment: center;
@@ -169,11 +186,13 @@ export component Main inherits Window {
                                 Words { text: "JPG, PNG or MP4 (H.264). It stays where it is."; color: Ink.muted; horizontal-alignment: center; wrap: word-wrap; }
                                 if !root.dropping: HorizontalLayout {
                                     alignment: center;
-                                    Key-button { text: "Choose file…"; enabled: !root.loading; clicked => { root.open(); } }
+                                    Key-button { text: "Choose file…"; clicked => { root.open(); } }
                                 }
                             }
                         }
                         if root.loaded && !root.dropping: view := Rectangle {
+                            x: stage.at-x;
+                            y: stage.at-y;
                             width: root.picture-w;
                             height: root.picture-h;
                             accessible-role: image;
@@ -229,17 +248,69 @@ export component Main inherits Window {
                                 border-width: 2px; border-color: Ink.text;
                             }
                         }
+                        if root.loaded && !root.dropping: Rectangle {
+                            x: stage.at-x + (root.original-below ? 0px : root.picture-w + 12px);
+                            y: stage.at-y + (root.original-below ? root.picture-h + 12px : 0px);
+                            width: root.original-w;
+                            height: root.original-h;
+                            accessible-role: image;
+                            accessible-label: "Original file, the same part";
+                            Image { width: 100%; height: 100%; source: root.original; image-fit: fill; }
+                            Rectangle { border-width: 1px; border-color: Ink.divider; }
+                            Words {
+                                x: root.original-below ? parent.width + 8px : 0px;
+                                y: root.original-below ? 0px : parent.height + 4px;
+                                height: 20px;
+                                text: "Original";
+                                color: Ink.muted;
+                                accessible-role: none;
+                                accessible-label: "";
+                            }
+                        }
+                        // Lies on the preview, because that is what has to wait.
+                        if root.waiting && !root.dropping: Rectangle {
+                            y: root.loaded ? max(0px, stage.at-y + (root.picture-h - self.height) / 2) : (parent.height - self.height) / 2;
+                            height: root.block-h + 44px;
+                            background: Ink.bg;
+                            accessible-role: progress-indicator;
+                            accessible-label: root.wait-text;
+                            accessible-value: root.wait-percent < 0 ? "" : root.wait-percent;
+                            accessible-value-maximum: 100;
+                            // The brackets stand 0.6 of the 34 tiles inside the picture.
+                            property <length> side: (parent.width - root.block-w) / 2 + root.block-w * 0.6 / 34;
+                            Image { y: 8px; width: root.block-w; height: root.block-h; source: root.block; }
+                            Words {
+                                x: parent.side;
+                                y: root.block-h + 12px;
+                                width: parent.width - 2 * parent.side - 56px;
+                                height: 20px;
+                                text: root.wait-text;
+                                color: Ink.muted;
+                                overflow: elide;
+                                accessible-role: none;
+                                accessible-label: "";
+                            }
+                            if root.wait-percent >= 0: Words {
+                                x: parent.width - parent.side - self.width;
+                                y: root.block-h + 12px;
+                                height: 20px;
+                                text: root.wait-percent + " %";
+                                font-weight: 700;
+                                accessible-role: none;
+                                accessible-label: "";
+                            }
+                        }
                     }
                     HorizontalLayout {
                         height: 20px;
                         spacing: 8px;
                         // An empty row would limit the width of the window.
-                        if !root.loaded: Rectangle { }
-                        if root.loaded: Words { text: "►"; color: Ink.accent; font-size: 13px; }
-                        if root.loaded: Words {
+                        if !root.loaded || root.loading: Rectangle { }
+                        if root.loaded && !root.loading: Words { text: "►"; color: Ink.accent; font-size: 13px; }
+                        if root.loaded && !root.loading: Words {
                             horizontal-stretch: 1;
                             overflow: elide;
-                            text: root.loading ? "Reading the file…" : root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : "Drag to choose the visible part.";
+                            text: root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : "Drag to choose the visible part.";
                         }
                     }
                 }
@@ -378,20 +449,11 @@ export component Main inherits Window {
                     spacing: 8px;
                     Words {
                         text: root.status;
-                        color: root.trouble ? Ink.danger : root.busy ? Ink.text : Ink.muted;
+                        color: root.trouble ? Ink.danger : Ink.muted;
                         wrap: word-wrap;
                         max-lines: 3;
                         overflow: elide;
                         accessible-role: text;
-                    }
-                    if root.busy: Rectangle {
-                        height: 6px;
-                        background: Ink.hover;
-                        accessible-role: progress-indicator;
-                        accessible-label: "Converting";
-                        accessible-value: round(root.progress * 100);
-                        accessible-value-maximum: 100;
-                        Rectangle { x: 0px; width: parent.width * root.progress; background: Ink.text; }
                     }
                 }
                 VerticalLayout {
@@ -405,5 +467,11 @@ export component Main inherits Window {
                 }
             }
         }
+    }
+    if root.covered: Rectangle {
+        background: transparent;
+        // Nothing below lights up under the pointer.
+        TouchArea { }
+        Image { width: 100%; height: 100%; source: root.curtain; image-fit: fill; }
     }
 }

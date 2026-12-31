@@ -107,7 +107,32 @@ impl Source {
         best.copied().unwrap_or_default()
     }
 
+    /// The picture itself, only the part that is seen, as red, green, blue.
+    pub fn original(&self, seen: Crop, size: (usize, usize)) -> Vec<u8> {
+        let Samples { light, color } = self.points(0, size, size, seen);
+        light
+            .iter()
+            .zip(&color)
+            .flat_map(|(light, c)| {
+                let more = light - (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+                c.map(|v| ((v + more).clamp(0.0, 1.0) * 255.0).round() as u8)
+            })
+            .collect()
+    }
+
     fn samples(&self, frame: usize, want: &Want, seen: Crop) -> Samples {
+        let cells = (want.cols, want.rows);
+        self.points(frame, (want.cols * 2, want.rows * 4), cells, seen)
+    }
+
+    /// Brightness and color in these numbers of columns and rows.
+    fn points(
+        &self,
+        frame: usize,
+        light_size: (usize, usize),
+        color_size: (usize, usize),
+        seen: Crop,
+    ) -> Samples {
         let (light, color) = &self.frames[frame];
         let part = |w: usize, h: usize| Crop {
             x: seen.x * w as f64,
@@ -116,13 +141,13 @@ impl Source {
             h: seen.h * h as f64,
         };
         let (w, h) = (self.width, self.height);
-        let mut fine = Shrink::<1>::new(part(w, h), w, (want.cols * 2, want.rows * 4));
+        let mut fine = Shrink::<1>::new(part(w, h), w, light_size);
         light
             .chunks(w)
             .enumerate()
             .for_each(|(y, row)| fine.row(y, row));
         let (w, h) = (w / 2, h / 4);
-        let mut coarse = Shrink::<3>::new(part(w, h), w, (want.cols, want.rows));
+        let mut coarse = Shrink::<3>::new(part(w, h), w, color_size);
         color
             .chunks(w * 3)
             .enumerate()
@@ -183,6 +208,30 @@ pub fn fitted(screen: (usize, usize), space: (usize, usize)) -> (usize, usize) {
         .min(1.0);
     let side = |v: usize| ((v as f64 * scale) as usize).max(1);
     (side(screen.0), side(screen.1))
+}
+
+/// Sizes of the wallpaper and of the original, which gets the room beside or
+/// below it: whichever leaves the wallpaper larger. True means below. The gap
+/// between them is 12 wide, the word at the original 64 wide and 24 high.
+pub fn arrange(
+    screen: (usize, usize),
+    space: (usize, usize),
+    scale: f32,
+) -> ((usize, usize), (usize, usize), bool) {
+    let px = |v: f32| (v * scale) as usize;
+    let most = (space.0.min(space.1) * 2 / 5).clamp(px(96.0), px(320.0));
+    let small = fitted(screen, (most, most));
+    let below = fitted(
+        screen,
+        (space.0, space.1.saturating_sub(small.1 + px(12.0)).max(1)),
+    );
+    let column = small.0.max(px(64.0)) + px(12.0);
+    let beside = fitted(screen, (space.0.saturating_sub(column).max(1), space.1));
+    if below.0 >= beside.0 {
+        (below, small, true)
+    } else {
+        (beside, small, false)
+    }
 }
 
 /// The wallpaper as it will look, `size` pixels large, as red, green, blue.
@@ -311,6 +360,61 @@ mod tests {
             "{:?}",
             &rgb[30030..30033]
         );
+    }
+
+    #[test]
+    fn original_shows_the_same_part() {
+        let source = source();
+        let half = |x: f64| Crop {
+            x,
+            y: 0.0,
+            w: 0.5,
+            h: 1.0,
+        };
+        let left = source.original(half(0.0), (20, 20));
+        let right = source.original(half(0.5), (20, 20));
+        assert_eq!((left.len(), right.len()), (1200, 1200));
+        // Blue and red, as bright as the points say.
+        assert!(left[2] > left[0] + 60 && right[0] > right[2] + 60);
+        assert!((200..=255).contains(&right[0]), "{:?}", &right[..3]);
+    }
+
+    #[test]
+    fn original_takes_the_room_that_is_left() {
+        let (big, small, below) = arrange((2560, 1440), (744, 595), 1.0);
+        assert!(below && big == (744, 418) && small.1 + 12 + 418 <= 595);
+        let (big, small, below) = arrange((1080, 2560), (744, 595), 1.0);
+        assert!(!below && big == (251, 595) && small.0 >= 96);
+        // Every shape and size stays inside.
+        for screen in [(2560, 1440), (1080, 2560), (5120, 1440), (1000, 1000)] {
+            for space in [
+                (324, 339),
+                (300, 200),
+                (2064, 339),
+                (324, 1100),
+                (3000, 1500),
+            ] {
+                for scale in [1.0, 2.25] {
+                    let space = (
+                        (space.0 as f32 * scale) as usize,
+                        (space.1 as f32 * scale) as usize,
+                    );
+                    let (big, small, below) = arrange(screen, space, scale);
+                    let gap = (12.0 * scale) as usize;
+                    let fits = if below {
+                        big.0 <= space.0 && big.1 + gap + small.1 <= space.1
+                    } else {
+                        let word = ((64.0 * scale) as usize, (24.0 * scale) as usize);
+                        big.0 + gap + small.0.max(word.0) <= space.0
+                            && big.1.max(small.1 + word.1) <= space.1
+                    };
+                    assert!(
+                        fits && small.0 <= big.0,
+                        "{screen:?} {space:?} {big:?} {small:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

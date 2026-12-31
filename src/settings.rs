@@ -199,6 +199,8 @@ pub struct Settings {
     pub dim: u32,
     pub theme: usize,
     pub same: bool,
+    /// The full opening was played once; from then on the short one.
+    pub opened: bool,
     pub walls: Vec<Wall>,
     /// On the desktop: one per screen, and its dimming.
     pub shown: Vec<Made>,
@@ -211,6 +213,7 @@ impl Default for Settings {
             dim: 15,
             theme: 0,
             same: true,
+            opened: false,
             walls: Vec::new(),
             shown: Vec::new(),
             shown_dim: 15,
@@ -255,6 +258,7 @@ impl Settings {
             format!("dim {}", self.dim),
             format!("theme {}", self.theme),
             format!("same {}", self.same),
+            format!("opened {}", self.opened),
         ];
         for w in &self.walls {
             lines.push("screen".into());
@@ -308,6 +312,7 @@ impl Settings {
                     "shown-dim" => s.shown_dim = within(0.0, 90.0)? as u32,
                     "theme" => s.theme = within(0.0, 4.0)? as usize,
                     "same" => s.same = value.parse().ok()?,
+                    "opened" => s.opened = value.parse().ok()?,
                     "screen" => s.walls.push(Wall {
                         spots: Vec::new(),
                         ..Default::default()
@@ -417,6 +422,7 @@ mod tests {
             dim: 40,
             theme: 2,
             same: false,
+            opened: true,
             walls: vec![Wall::default(), wall],
             shown: vec![Made {
                 from: "1 2 --mono C:\\a b.png".into(),

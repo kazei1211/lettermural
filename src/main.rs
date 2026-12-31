@@ -15,6 +15,7 @@ mod render;
 mod scene;
 mod settings;
 mod shrink;
+mod tiles;
 mod window;
 
 use windows::Win32::System::Console::*;

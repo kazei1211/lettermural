@@ -8,8 +8,11 @@ use crate::preview::{self, Source};
 use crate::settings::{
     self, CELLS, MAX_ZONES, MOST_TOLERANCE, Made, Mode, RED, Settings, Spot, Wall,
 };
+use crate::shrink::Crop;
+use crate::tiles::{self, Opening};
 use crate::{autostart, desktop};
-use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read};
@@ -30,7 +33,7 @@ use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{BOOL, w};
 
 #[allow(clippy::all)]
 mod ui {
@@ -55,6 +58,11 @@ const ACCENTS: [(&str, Rgb); 5] = [
 ];
 const UNDO_STEPS: usize = 50;
 const MIN_ZONE: f32 = 0.02;
+/// Time between two pictures of an animation.
+const BEAT: Duration = Duration::from_millis(33);
+/// A shorter wait shows nothing; what is shown stays for a moment.
+const PATIENCE: Duration = Duration::from_millis(300);
+const LEAST: Duration = Duration::from_millis(400);
 
 /// What the preview shows: the file and where a video starts.
 type Key = (PathBuf, u64);
@@ -65,12 +73,75 @@ struct Job {
     screen: (usize, usize),
     dim: u32,
     size: (usize, usize),
+    /// Size of the original beside it.
+    small: (usize, usize),
 }
 
 /// A press in the preview: where, and what was there before.
 struct Grab {
     at: (f64, f64),
     focus: (f64, f64),
+}
+
+/// Something the user waits for.
+struct Wait {
+    since: Instant,
+    shown: Option<Instant>,
+    done: Option<Instant>,
+    /// Runs after the true share, so that the block grows evenly.
+    share: Option<f32>,
+}
+
+impl Wait {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            shown: None,
+            done: None,
+            share: None,
+        }
+    }
+
+    /// `share` is None once nothing is waited for any more, and holds None if
+    /// it is not known. False when the block has to go.
+    fn step(&mut self, now: Instant, share: Option<Option<f32>>) -> bool {
+        match share {
+            Some(to) => {
+                self.done = None;
+                if self.shown.is_none() && now - self.since >= PATIENCE {
+                    self.shown = Some(now);
+                }
+                self.share = to.map(|to| match self.share {
+                    Some(at) if at < to => at + (to - at) * 0.3,
+                    _ => to,
+                });
+                true
+            }
+            None => {
+                let Some(shown) = self.shown else {
+                    return false;
+                };
+                let done = *self.done.get_or_insert(now);
+                now - done < Duration::from_secs_f32(tiles::FILL + 0.05) || now - shown < LEAST
+            }
+        }
+    }
+}
+
+/// The opening while it plays.
+struct Curtain {
+    brief: bool,
+    since: Option<Instant>,
+    opening: Option<Opening>,
+}
+
+/// What moves in the window. The timer runs only while something does.
+struct Motion {
+    timer: slint::Timer,
+    /// Windows' animation effects are off.
+    still: bool,
+    curtain: Option<Curtain>,
+    wait: Option<Wait>,
 }
 
 struct App {
@@ -93,6 +164,7 @@ struct App {
     trouble: Option<String>,
     zones: Rc<VecModel<Frame>>,
     autostart: bool,
+    motion: Motion,
 }
 
 /// A running conversion.
@@ -100,7 +172,7 @@ struct App {
 struct Work {
     ended: AtomicBool,
     child: Mutex<Option<Child>>,
-    /// Share done and what to say.
+    /// Share done and what is being done.
     state: Mutex<(f32, String)>,
 }
 
@@ -318,6 +390,7 @@ impl App {
         self.reading = None;
         match result {
             Err(e) => {
+                self.motion.wait = None;
                 let name = key
                     .0
                     .file_name()
@@ -427,44 +500,168 @@ impl App {
         ui.set_busy(self.apply.is_some());
         ui.set_can_undo(!self.past.is_empty());
         ui.set_trouble(self.trouble.is_some() && self.apply.is_none());
-        let state = if let Some(work) = &self.apply {
-            work.state.lock().map(|s| s.clone()).unwrap_or_default()
+        let status = if self.apply.is_some() {
+            String::new()
         } else if let Some(trouble) = &self.trouble {
-            (0.0, trouble.clone())
+            trouble.clone()
         } else if source.is_none() {
-            (0.0, String::new())
+            String::new()
         } else if selective
             && areas.len() == wall.spots.len()
             && wall.zones(self.screen()).is_empty()
         {
-            (
-                0.0,
-                "No zone lies in the visible part, so nothing is colored.".into(),
-            )
+            "No zone lies in the visible part, so nothing is colored.".into()
         } else if self.is_shown() {
-            (0.0, "This is on your desktop.".into())
+            "This is on your desktop.".into()
         } else {
-            (0.0, "Not on your desktop yet.".into())
+            "Not on your desktop yet.".into()
         };
-        ui.set_progress(state.0);
-        ui.set_status(state.1.into());
+        ui.set_status(status.into());
+        self.wake();
 
         if let Some(source) = source {
             let scale = ui.window().scale_factor();
             let space = [ui.get_space_w(), ui.get_space_h()].map(|v| (v * scale) as usize);
             if space[0] > 0 && space[1] > 0 {
-                let size = preview::fitted(self.screen(), (space[0], space[1]));
+                let (size, small, below) =
+                    preview::arrange(self.screen(), (space[0], space[1]), scale);
                 ui.set_picture_w(size.0 as f32 / scale);
                 ui.set_picture_h(size.1 as f32 / scale);
+                ui.set_original_w(small.0 as f32 / scale);
+                ui.set_original_h(small.1 as f32 / scale);
+                ui.set_original_below(below);
                 let _ = self.jobs.send(Job {
                     source,
                     wall: self.wall().clone(),
                     screen: self.screen(),
                     dim: self.s.dim,
                     size,
+                    small,
                 });
             }
         }
+    }
+
+    /// What is waited for and how much is done, if that is known.
+    fn waiting(&self) -> Option<(String, Option<f32>)> {
+        if let Some(work) = &self.apply {
+            let state = work.state.lock().map(|s| s.clone()).unwrap_or_default();
+            Some((state.1, Some(state.0)))
+        } else if self.reading.is_some() {
+            Some(("Reading the file".into(), None))
+        } else {
+            None
+        }
+    }
+
+    /// Starts the timer if something has to move.
+    fn wake(&mut self) {
+        let m = &self.motion;
+        let needed = m.curtain.is_some()
+            || m.wait.is_some()
+            || self.apply.is_some()
+            || self.reading.is_some();
+        if needed && !m.timer.running() {
+            m.timer
+                .start(slint::TimerMode::Repeated, BEAT, || with(App::tick));
+        } else if !needed {
+            m.timer.stop();
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_waiting(false);
+            }
+        }
+    }
+
+    /// The next picture of what moves.
+    fn tick(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let now = Instant::now();
+        let waiting = self.waiting();
+        if waiting.is_some() && self.motion.wait.is_none() {
+            self.motion.wait = Some(Wait::new(now));
+        }
+        let share = waiting.as_ref().map(|w| w.1);
+        if self
+            .motion
+            .wait
+            .as_mut()
+            .is_some_and(|w| !w.step(now, share))
+        {
+            self.motion.wait = None;
+        }
+        // Nobody sees it.
+        if !ui.window().is_minimized() {
+            self.draw_curtain(&ui, now);
+            if let Some((words, share)) = waiting {
+                ui.set_wait_text(words.as_str().into());
+                ui.set_wait_percent(share.map_or(-1, |s| (s * 100.0) as i32));
+            }
+            self.draw_block(&ui, now);
+        }
+        self.wake();
+    }
+
+    fn draw_block(&self, ui: &Main, now: Instant) {
+        let Some((wait, shown)) = self.motion.wait.as_ref().and_then(|w| Some((w, w.shown?)))
+        else {
+            return ui.set_waiting(false);
+        };
+        let scale = ui.window().scale_factor();
+        let high = if ui.get_loaded() {
+            ui.get_picture_h()
+        } else {
+            ui.get_space_h()
+        };
+        let most = (ui.get_space_w() * 0.9 / tiles::BLOCK.0 as f32)
+            .min(high * 0.55 / tiles::BLOCK.1 as f32)
+            .clamp(2.0, 36.0);
+        let size = (most * scale) as i32;
+        let seconds = |from: Instant| (now - from).as_secs_f32();
+        let done = wait.done.map(seconds);
+        let still = self.motion.still;
+        // At the end the still block is simply full.
+        let share = if still && done.is_some() {
+            Some(1.0)
+        } else {
+            wait.share
+        };
+        let ink = THEMES[self.s.theme].1;
+        ui.set_block(tiles::block(seconds(shown), share, done, size, ink, still));
+        ui.set_block_w((tiles::BLOCK.0 * size) as f32 / scale);
+        ui.set_block_h((tiles::BLOCK.1 * size) as f32 / scale);
+        ui.set_waiting(true);
+    }
+
+    fn draw_curtain(&mut self, ui: &Main, now: Instant) {
+        let ink = THEMES[self.s.theme].1;
+        let Some(curtain) = &mut self.motion.curtain else {
+            return;
+        };
+        let t = (now - *curtain.since.get_or_insert(now)).as_secs_f32();
+        let end = if curtain.brief {
+            tiles::BRIEF
+        } else {
+            tiles::FULL
+        };
+        let size = ui.window().size();
+        let size = (size.width as i32, size.height as i32);
+        if curtain.opening.as_ref().is_none_or(|o| o.size != size) {
+            curtain.opening = Opening::new(size, ui.window().scale_factor()).ok();
+        }
+        match &curtain.opening {
+            Some(opening) if t < end => ui.set_curtain(opening.draw(t, curtain.brief, ink)),
+            _ => {
+                self.lift();
+            }
+        }
+    }
+
+    /// Ends the opening at once. False if there is none.
+    fn lift(&mut self) -> bool {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_covered(false);
+        }
+        self.motion.curtain.take().is_some()
     }
 
     fn origin(&self, i: usize) -> String {
@@ -648,7 +845,7 @@ impl App {
         }
         let work = Arc::new(Work::default());
         if let Ok(mut state) = work.state.lock() {
-            state.1 = "Getting ready…".into();
+            state.1 = "Converting".into();
         }
         (self.apply, self.tool) = (Some(work.clone()), 0);
         let (dim, screens) = (self.s.dim, self.screens.len());
@@ -670,6 +867,7 @@ impl App {
     ) {
         if work.ended.load(Relaxed) || result.is_err() {
             self.apply = None;
+            self.motion.wait = None;
             self.trouble = result.err().filter(|_| !work.ended.load(Relaxed));
             clean(&self.s);
             return self.show();
@@ -679,17 +877,19 @@ impl App {
         if let Err(e) = self.s.save() {
             (self.s.shown, self.s.shown_dim) = before;
             self.apply = None;
+            self.motion.wait = None;
             self.trouble = Some(format!("The settings cannot be saved: {e}"));
             return self.show();
         }
         if let Ok(mut state) = work.state.lock() {
-            *state = (1.0, "Putting it on the desktop…".into());
+            *state = (1.0, "Putting it on the desktop".into());
         }
         std::thread::spawn(|| {
             let result = start();
             later(|app| {
                 app.apply = None;
                 if let Err(e) = result {
+                    app.motion.wait = None;
                     app.trouble = Some(e);
                 }
                 clean(&app.s);
@@ -715,10 +915,9 @@ fn convert(
                 };
                 *state = (
                     (n as f32 + percent / 100.0) / jobs.len() as f32,
-                    format!("Converting{which}: {percent} %"),
+                    format!("Converting{which}"),
                 );
             }
-            later(App::show_progress);
         };
         say(0.0);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -791,33 +990,50 @@ fn clean(s: &Settings) {
     }
 }
 
-impl App {
-    fn show_progress(&mut self) {
-        if let (Some(ui), Some(work)) = (self.ui.upgrade(), &self.apply)
-            && let Ok(state) = work.state.lock()
-        {
-            ui.set_progress(state.0);
-            ui.set_status(state.1.as_str().into());
-        }
-    }
-}
-
 /// Paints the newest state and skips what is already out of date.
 fn painter(jobs: mpsc::Receiver<Job>, ui: slint::Weak<Main>) {
+    // The original changes only with the file, the part and the size.
+    let mut last: Option<(Arc<Source>, Crop, (usize, usize))> = None;
     while let Ok(mut job) = jobs.recv() {
         while let Ok(newer) = jobs.try_recv() {
             job = newer;
         }
+        let seen = job.wall.visible(job.screen);
+        if !last
+            .as_ref()
+            .is_some_and(|(s, c, n)| Arc::ptr_eq(s, &job.source) && *c == seen && *n == job.small)
+        {
+            let rgb = job.source.original(seen, job.small);
+            let size = job.small;
+            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_original(image(&rgb, size)));
+            last = Some((job.source.clone(), seen, job.small));
+        }
         let Ok(rgb) = preview::draw(&job.source, &job.wall, job.screen, job.dim, job.size) else {
             continue;
         };
-        let (w, h) = job.size;
-        let _ = ui.upgrade_in_event_loop(move |ui| {
-            let mut pixels = SharedPixelBuffer::<slint::Rgb8Pixel>::new(w as u32, h as u32);
-            pixels.make_mut_bytes().copy_from_slice(&rgb);
-            ui.set_picture(slint::Image::from_rgb8(pixels));
-        });
+        let _ = ui.upgrade_in_event_loop(move |ui| ui.set_picture(image(&rgb, job.size)));
     }
+}
+
+fn image(rgb: &[u8], (w, h): (usize, usize)) -> slint::Image {
+    let mut pixels = SharedPixelBuffer::<slint::Rgb8Pixel>::new(w as u32, h as u32);
+    pixels.make_mut_bytes().copy_from_slice(rgb);
+    slint::Image::from_rgb8(pixels)
+}
+
+/// Whether the user switched off "Animation effects" in Windows. Tests say so
+/// with `LETTERPANE_STILL`.
+fn wants_stillness() -> bool {
+    let mut on = BOOL(1);
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    (asked.is_ok() && !on.as_bool()) || std::env::var_os("LETTERPANE_STILL").is_some()
 }
 
 /// Windows' own dialog, on its own thread so that the preview goes on.
@@ -894,8 +1110,21 @@ pub fn run() -> Result<()> {
     let model = s.walls.first().cloned().unwrap_or_default();
     s.walls.resize(screens.len(), model);
     clean(&s);
+    let still = wants_stillness();
+    let curtain = (!still).then_some(Curtain {
+        brief: s.opened,
+        since: None,
+        opening: None,
+    });
+    if curtain.is_some() && !s.opened {
+        // Written now, so that it plays once even if the program is ended.
+        s.opened = true;
+        let _ = s.save();
+    }
 
     let ui = Main::new()?;
+    ui.set_curtain(image(&settings::BACKGROUND, (1, 1)));
+    ui.set_covered(curtain.is_some());
     let (jobs, inbox) = mpsc::channel();
     let weak = ui.as_weak();
     std::thread::spawn(move || painter(inbox, weak));
@@ -928,6 +1157,12 @@ pub fn run() -> Result<()> {
         trouble: None,
         zones,
         autostart: autostart::is_on(),
+        motion: Motion {
+            timer: slint::Timer::default(),
+            still,
+            curtain,
+            wait: None,
+        },
     }));
     connect(&ui);
     with(App::load);
@@ -953,6 +1188,27 @@ pub fn run() -> Result<()> {
 
 fn connect(ui: &Main) {
     ui.window().on_winit_window_event(|_, event| {
+        // Any key, click or file ends the opening. The click does nothing else, as
+        // nobody could see what is below it.
+        let mut lifted = false;
+        match event {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => with(|a| lifted = a.lift()),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                with(|a| {
+                    a.lift();
+                });
+            }
+            WindowEvent::HoveredFile(_) => with(|a| {
+                a.lift();
+            }),
+            _ => {}
+        }
+        if lifted {
+            return EventResult::PreventDefault;
+        }
         match event {
             WindowEvent::HoveredFile(_) => with(|a| a.dropping(true)),
             WindowEvent::HoveredFileCancelled => with(|a| a.dropping(false)),
@@ -1126,6 +1382,23 @@ mod tests {
             let ratio = (light(c) + 0.05) / (light([0x0B; 3]) + 0.05);
             assert!(ratio >= 4.5, "{name}: {ratio}");
         }
+    }
+
+    #[test]
+    fn short_waits_show_nothing_and_long_ones_do_not_flicker() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut quick = Wait::new(start);
+        assert!(quick.step(at(290), Some(None)) && quick.shown.is_none());
+        assert!(!quick.step(at(299), None));
+        let mut slow = Wait::new(start);
+        assert!(slow.step(at(310), Some(Some(0.5))) && slow.shown.is_some());
+        assert_eq!(slow.share, Some(0.5));
+        // Follows, but never says more than is true.
+        assert!(slow.step(at(320), Some(Some(0.8))));
+        assert!(slow.share.is_some_and(|s| s > 0.5 && s < 0.8));
+        assert!(slow.step(at(330), None) && slow.step(at(700), None));
+        assert!(!slow.step(at(711), None));
     }
 
     #[test]

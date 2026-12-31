@@ -1,6 +1,7 @@
 # Tests the settings window with its own settings folder: preview, zones, colors,
-# errors, cancel, apply, start with Windows, leaks. Takes about a minute. During
-# the apply part the test picture is on the desktop for some seconds.
+# errors, cancel, apply, start with Windows, leaks, opening and waiting. Takes about
+# a minute. During the apply part the test picture is on the desktop for some seconds,
+# over a wallpaper the user has running, which goes on.
 # -Video: an MP4 longer than 60 seconds. -Shots: a folder for pictures.
 param([string]$Video = '', [string]$Shots = '')
 . "$PSScriptRoot\window.ps1"
@@ -24,6 +25,15 @@ function Get-Value($o, $name) { $r = $null; $null = (Get-Part $o $name).TryGetCu
 function Set-Value($o, $name, $value) { $r = $null; $e = Get-Part $o $name; $e.SetFocus(); $null = $e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$r); $r.SetValue($value); Start-Sleep -Milliseconds 80 }
 function Get-Use($o) { $o.Process.Refresh(); [pscustomobject]@{ Handles = $o.Process.HandleCount; Gdi = [Win]::GetGuiResources($o.Process.Handle, 0); User = [Win]::GetGuiResources($o.Process.Handle, 1); MB = [math]::Round($o.Process.PrivateMemorySize64 / 1MB, 1) } }
 
+# Milliseconds until the finished window is seen, which is `$end`.
+function Wait-Look($o, $end, $ms = 4000) {
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    do { $now = [Win]::Shot($o.Window); $d = [Win]::Differ($now, $end); $now.Dispose(); if ($d -lt 0.002) { return $t.ElapsedMilliseconds } } while ($t.ElapsedMilliseconds -lt $ms)
+    -1
+}
+function Get-Progress($o) { $o.Root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::ProgressBar))) }
+function Get-Percent($o) { $e = Get-Progress $o; $r = $null; if ($e -and $e.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern, [ref]$r)) { $r.Current.Value } elseif ($e -and $e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$r)) { [double]$r.Current.Value } else { -1 } }
+
 # Left half red, right half blue, on gray.
 $b = New-Object Drawing.Bitmap 1600, 900; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(120, 120, 120))
 $g.FillRectangle((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(220, 30, 30))), 200, 200, 400, 500)
@@ -40,10 +50,37 @@ try {
     Check 'opens 5 times' (($times.Open | Measure-Object -Maximum).Maximum -lt 1000) "open $($times.Open -join ' ') ms, close $($times.Close -join ' ') ms"
     Check 'nothing to apply without a file' $off
 
+    # The opening: the finished window first, without movement, to compare with.
+    New-Home 'first' '' -First
+    $env:LETTERPANE_STILL = 1; $o = Open-Window; $null = Get-Part $o 'Apply'; Start-Sleep -Milliseconds 250
+    $end = [Win]::Shot($o.Window); $null = Close-Window $o
+    $o = Open-Window; $still = Wait-Look $o $end; $null = Close-Window $o
+    Remove-Item Env:LETTERPANE_STILL
+    Check 'no opening without animations' ($still -ge 0 -and $still -lt 300 -and (Get-Saved) -contains 'opened false') "$still ms"
+    $o = Open-Window; $full = Wait-Look $o $end; $null = Close-Window $o
+    Check 'full opening at the first start' ($full -gt 1500 -and $full -lt 2600 -and (Get-Saved) -contains 'opened true') "$full ms"
+    $o = Open-Window; $brief = Wait-Look $o $end; $null = Close-Window $o
+    Check 'short opening afterwards' ($brief -gt 200 -and $brief -lt 900) "$brief ms"
+    New-Home 'first' '' -First; $o = Open-Window; Start-Sleep -Milliseconds 500; [Win]::Key($o.Window, 0x41); $key = Wait-Look $o $end; $null = Close-Window $o
+    Check 'a key ends the opening' ($key -ge 0 -and $key -lt 300) "$key ms"
+    New-Home 'first' '' -First; $o = Open-Window; $b = Get-Box $o 'More settings'; Start-Sleep -Milliseconds 400
+    $at = [int]($b[0] + 20), [int]($b[1] + 15); [Win]::Drag($o.Window, $at[0], $at[1], $at[0], $at[1]); [Win]::Leave($o.Window); $click = Wait-Look $o $end
+    Check 'a click ends the opening and presses nothing' ($click -ge 0 -and $click -lt 400 -and -not (Get-Part $o 'Fewer settings' -Maybe)) "$click ms"
+    $null = Close-Window $o; $end.Dispose()
+
     New-Home 'edit' $file
     $o = Open-Window
     Check 'shows the file' (Wait-Text $o '*Not on your desktop yet*')
+    foreach ($size in @(760, 520), @(2500, 1300), @(760, 1300), @(2500, 520)) {
+        [Win]::Size($o.Window, $size[0], $size[1]); Start-Sleep -Milliseconds 300
+        $p = Get-Box $o 'Preview of*'; $q = Get-Box $o 'Original file*'
+        $apart = $q[0] -ge $p[0] + $p[2] -or $q[1] -ge $p[1] + $p[3]
+        Check "original beside the preview at $($size -join ' x ')" ($apart -and $q[2] -ge 50 -and $q[0] + $q[2] -le $size[0] - 372 -and $q[1] + $q[3] -le $size[1] - 100) "$([int]$q[2]) x $([int]$q[3])"
+    }
     [Win]::Size($o.Window, 1180, 1200); Start-Sleep -Milliseconds 300
+    # The red and the blue field of the file, in their own colors.
+    $q = Get-Box $o 'Original file*'; $b = [Win]::Shot($o.Window); $c = 0.25, 0.75 | ForEach-Object { $b.GetPixel([int]($q[0] + $_ * $q[2]), [int]($q[1] + 0.5 * $q[3])) }; $b.Dispose()
+    Check 'original has the colors of the file' ([math]::Abs($c[0].R - 220) -lt 8 -and $c[0].G -lt 40 -and [math]::Abs($c[1].B - 220) -lt 8 -and $c[1].R -lt 40) "$($c[0].Name) $($c[1].Name)"
     Push-Part $o 'Selective'; Push-Part $o 'Pick color'; Move-In $o 0.8 0.5 0.8 0.5
     $picked = Get-Value $o 'Color to replace, six digits and letters'
     Check 'picks the color under the pointer' ($picked -match '^[12].3.D.$') $picked
@@ -79,21 +116,30 @@ try {
     foreach ($case in @("$dir\broken.png", '*not a JPG, PNG or MP4*'), @("$dir\half.png", '*damaged*'), @("$dir\gone.png", '*no longer there*')) {
         New-Home 'error' "screen`npath $($case[0])"
         $o = Open-Window
-        Check 'says what is wrong' (Wait-Text $o $case[1]) ((Get-Names $o) -like $case[1])
+        Check 'says what is wrong' ((Wait-Text $o $case[1]) -and -not (Get-Progress $o)) ((Get-Names $o) -like $case[1])
         Shoot $o 'error'; $null = Close-Window $o
     }
 
     if ($Video) {
         New-Home 'video' "screen`npath $Video"
         $o = Open-Window
+        $seen = Wait-Text $o 'ProgressBar|Reading the file'; $number = Get-Percent $o; Shoot $o 'reading'
+        Check 'shows that it reads, without a number' ($seen -and $number -le 0)
         Check 'reads a video' (Wait-Text $o '*Start of the 60 seconds*' 15000)
-        Push-Part $o 'Apply'; $busy = Wait-Text $o '*Converting*: [1-9]*' 15000; Shoot $o 'busy'
+        Start-Sleep -Milliseconds 700; Check 'reading ends' (-not (Get-Progress $o))
+        Push-Part $o 'Apply'; $t = [Diagnostics.Stopwatch]::StartNew()
+        while (($number = Get-Percent $o) -lt 2 -and $t.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 50 }
+        $busy = $number -ge 2; Shoot $o 'busy'
+        Check 'shows how much is converted' ($busy -and (Get-Progress $o).Current.Name -like 'Converting*') "$number %"
+        $o.Process.Refresh(); $a = $o.Process.TotalProcessorTime.TotalMilliseconds; Start-Sleep 2; $o.Process.Refresh()
+        $use = ($o.Process.TotalProcessorTime.TotalMilliseconds - $a) / 2000 * 100
+        Check 'the moving block costs little' ($use -lt 25) "$([math]::Round($use, 1)) % of one core"
         $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($o.Process.Id)" | Where-Object CommandLine -like '* convert *'
         $t = [Diagnostics.Stopwatch]::StartNew(); Push-Part $o 'Cancel'
         $back = Wait-Text $o '*Not on your desktop yet*'; $ms = $t.ElapsedMilliseconds
         Start-Sleep -Milliseconds 200
         Check 'cancel ends the conversion' ($busy -and $back -and $child -and -not (Get-Process -Id $child.ProcessId -ErrorAction Ignore)) "$ms ms"
-        Check 'cancel leaves nothing' (@(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw*').Count -eq 0 -and [Win]::Owner() -eq 0)
+        Check 'cancel leaves nothing' (@(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw*').Count -eq 0 -and [Win]::Owner() -eq 0 -and -not (Get-Progress $o))
         $null = Close-Window $o
     }
 
@@ -135,6 +181,6 @@ try {
     if ($o -and -not $o.Process.HasExited) { $o.Process.Kill() }
     # Only the wallpaper of this test: its settings folder is the test's.
     if ($w = [Win]::Owner()) { if ($made) { $null = [Win]::PostMessage($w, 0x10, 0, 0) } }
-    Remove-Item Env:LETTERPANE_HOME -ErrorAction Ignore
+    Remove-Item Env:LETTERPANE_HOME, Env:LETTERPANE_STILL -ErrorAction Ignore
     "$script:failed failed"
 }
