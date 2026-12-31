@@ -53,8 +53,8 @@ const ACCENTS: [(&str, Rgb); 5] = [
     ("Blue", [0x3C, 0x7D, 0xFF]),
     ("Violet", [0xA6, 0x6C, 0xFF]),
 ];
-const HOME_PAGE: PCWSTR = w!("https://github.com/kazei1211/Letterpane");
-const NEWS_PAGE: PCWSTR = w!("https://github.com/kazei1211/Letterpane/releases");
+const HOME_PAGE: PCWSTR = w!("https://github.com/kazei1211/lettermural");
+const NEWS_PAGE: PCWSTR = w!("https://github.com/kazei1211/lettermural/releases");
 /// Pictures in the timeline.
 const THUMBS: usize = 12;
 /// Seconds of the shortest part of a video that can be chosen.
