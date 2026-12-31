@@ -85,7 +85,7 @@ PowerShell shows the output but does not wait for it, because the program has wi
 
 ## Development
 
-Written in Rust with [Slint](https://slint.dev) for the window and Direct3D 11 for the wallpaper. `cargo build --release` needs Rust and the C++ build tools of Visual Studio. [DESIGN.md](DESIGN.md) holds the rules for the look.
+Written in Rust with [Slint](https://slint.dev) for the window and Direct3D 11 for the wallpaper. `cargo build --release` needs Rust and the C++ build tools of Visual Studio.
 
 | Where | What |
 |---|---|
@@ -95,16 +95,7 @@ Written in Rust with [Slint](https://slint.dev) for the window and Direct3D 11 f
 | `src/pack.rs` | the file format `.lpw` |
 | `src/update.rs` | updates, the only part that goes online |
 
-**Tests.** `cargo test`, and `cargo test limits_hold -- --ignored` for the limits of the converter. After `cargo build --release` these scripts work the real program, with settings of their own; a wallpaper you have running is left alone:
-
-- `tools/window-test.ps1`: the window
-- `tools/play-test.ps1`: the running wallpaper, its pauses, menu and leaks
-- `tools/update-test.ps1`: the update, against a stand-in for GitHub
-- `tools/setup-test.ps1`: installing and uninstalling; refuses to run where Lettermural is installed
-
-`LETTERMURAL_EXE` names another program file, `LETTERMURAL_HOME` another settings folder, and `LETTERMURAL_STILL` acts as if Windows' animation effects were off.
-
-**Measuring.** `tools/desktop-test.ps1` measures the wallpaper on an empty desktop, `tools/measure.ps1` graphics card, processor and memory (Nvidia only), `tools/clock.ps1` the clock and power of the card. `lettermural sample FILE.lpw all|part|still WIDTH HEIGHT [FPS]` makes a wallpaper with much, little or no movement for them.
+**Tests.** `cargo test`, and `cargo test limits_hold -- --ignored` for the limits of the converter. `LETTERMURAL_HOME` names another settings folder, so that trying things out leaves your own settings alone.
 
 **Releasing.** `tools/release.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) builds the installer, the zip and the checksums into `target/release-files`. The app looks for `lettermural-VERSION.zip` and `SHA256SUMS.txt` in the newest release, so these names must stay.
 

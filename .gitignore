@@ -1,1 +1,6 @@
 /target
+# Design notes and own test and measuring tools stay on the developer's PC
+/DESIGN.md
+/tools/*
+!/tools/release.ps1
+!/tools/setup.iss
