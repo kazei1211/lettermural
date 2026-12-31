@@ -14,6 +14,8 @@ export component Main inherits Window {
     background: Ink.bg;
     default-font-family: "Consolas";
     default-font-size: 14px;
+    // Keys go only to what has the focus: without this, none work until the first click.
+    forward-focus: shortcuts;
     min-width: 860px;
     min-height: 520px;
     preferred-width: 1180px;
@@ -166,6 +168,8 @@ export component Main inherits Window {
     property <bool> narrow;
     // The settings of the window itself are shown.
     in-out property <bool> page;
+    // What had the focus is gone or hidden now.
+    changed page => { shortcuts.focus(); }
     property <bool> mixing;
     property <int> seen: Seen.count;
     changed seen => {
@@ -210,7 +214,7 @@ export component Main inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Key-button { text: "Settings"; on: root.page; clicked => { root.page = !root.page; } }
+                    Key-button { text: root.page ? "Back to home" : "Settings"; clicked => { root.page = !root.page; } }
                 }
             }
             Rectangle {

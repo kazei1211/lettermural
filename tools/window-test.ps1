@@ -135,7 +135,8 @@ try {
         [Win]::Wheel($o.Window, $c[0] + 0.5 * $c[2], $c[1] + 0.5 * $c[3], 3)
     }
     Push-Part $o 'Settings'; Push-Part $o 'Light'; Push-Part $o 'Theme: Blue'; Push-Part $o 'Reduced'; Push-Part $o 'None'; Start-Sleep -Milliseconds 200; Shoot $o 'settings'
-    $a = [Win]::Shot($o.Window); $light = $a.GetPixel(5, 100); $a.Dispose(); Push-Part $o 'Settings'; Shoot $o 'light'
+    $a = [Win]::Shot($o.Window); $light = $a.GetPixel(5, 100); $a.Dispose(); [Win]::Key($o.Window, 0x1B); Start-Sleep -Milliseconds 200
+    Check 'Esc leaves the settings' (-not (Get-Part $o 'Check for updates' -Maybe)); Shoot $o 'light'
     $null = Close-Window $o; $s = Get-Saved
     Check 'light colors, kept for the next time' ($light.R -gt 220 -and $s -contains 'paper 1' -and $s -contains 'theme 2' -and $s -contains 'motion 2' -and $s -contains 'opening 2') $light.Name
     if ($screens -gt 1) { $zoom = @($s -match '^zoom '); Check 'each screen keeps its own zoom' ($zoom[0] -ne $zoom[1]) ($zoom -join ', ') }
@@ -261,7 +262,7 @@ try {
     $entry = (Get-ItemProperty $key).Lettermural
     Push-Part $o 'Start with Windows'
     Check 'start with Windows on and off' ($entry -eq "`"$exe`" start" -and -not (Get-ItemProperty $key).Lettermural) $entry
-    Remove-Item $key; Push-Part $o 'Settings'
+    Remove-Item $key; Push-Part $o 'Back to home'
     $second = Start-Process $exe -PassThru; $null = $second.Handle
     Check 'only one window' ($second.WaitForExit(3000) -and $second.ExitCode -eq 0 -and -not $o.Process.HasExited)
 
