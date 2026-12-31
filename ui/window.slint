@@ -36,6 +36,8 @@ export component Main inherits Window {
 
     // The opening over everything.
     in property <bool> covered;
+    // Something below it is seen; until then only the opening is drawn.
+    in property <bool> opens: true;
     in property <image> curtain;
     // The block of tiles while something takes time; percent -1: not known.
     in property <bool> waiting;
@@ -135,6 +137,7 @@ export component Main inherits Window {
         VerticalLayout {
             HorizontalLayout {
                 height: 72px;
+            visible: !root.covered || root.opens;
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 24px;

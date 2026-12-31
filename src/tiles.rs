@@ -10,6 +10,8 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 /// Seconds of the full opening and of the short one.
 pub const FULL: f32 = 1.95;
 pub const BRIEF: f32 = 0.45;
+/// When the full opening begins to open.
+const HOLE: f32 = 1.58;
 /// Seconds in which the block fills up at the end, and then opens.
 pub const FILL: f32 = 0.15;
 pub const LEAVE: f32 = 0.3;
@@ -83,6 +85,10 @@ impl Canvas {
     }
 
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, [r, g, b]: Rgb) {
+        self.fill(x, y, w, h, Rgba8Pixel { r, g, b, a: 255 });
+    }
+
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: Rgba8Pixel) {
         let (left, right) = (x.clamp(0, self.w), (x + w).clamp(0, self.w));
         let (top, bottom) = (y.clamp(0, self.h), (y + h).clamp(0, self.h));
         if left >= right || top >= bottom {
@@ -91,7 +97,7 @@ impl Canvas {
         let width = self.w as usize;
         let rows = self.pixels.make_mut_slice().chunks_mut(width);
         for row in rows.take(bottom as usize).skip(top as usize) {
-            row[left as usize..right as usize].fill(Rgba8Pixel { r, g, b, a: 255 });
+            row[left as usize..right as usize].fill(color);
         }
     }
 
@@ -590,6 +596,9 @@ pub struct Opening {
     tile: i32,
     small: Font,
     large: Font,
+    /// The last two pictures. The older one is no longer shown, and drawing on it
+    /// saves asking for new memory 60 times a second.
+    last: [SharedPixelBuffer<Rgba8Pixel>; 2],
 }
 
 impl Opening {
@@ -600,19 +609,27 @@ impl Opening {
             tile: tile.round() as i32,
             small: Font::new(tile * 0.6)?,
             large: Font::new(tile * 1.2)?,
+            last: [(); 2].map(|()| SharedPixelBuffer::new(size.0 as u32, size.1 as u32)),
         })
     }
 
-    pub fn draw(&self, t: f32, brief: bool, ink: Rgb) -> Image {
+    /// When the hole begins, before that nothing below is seen.
+    pub fn opens(t: f32, brief: bool) -> bool {
+        brief || t >= HOLE
+    }
+
+    pub fn draw(&mut self, t: f32, brief: bool, ink: Rgb) -> Image {
         let (w, h) = self.size;
         let s = self.tile;
-        let mut g = Canvas::new(w, h);
+        self.last.swap(0, 1);
+        let pixels = std::mem::replace(&mut self.last[0], SharedPixelBuffer::new(0, 0));
+        let mut g = Canvas { w, h, pixels };
         let (cols, rows) = ((w + s - 1) / s, (h + s - 1) / s);
         // The hole opens in the middle, where the name was.
         let hole = if brief {
             Some(t / BRIEF)
         } else {
-            (t >= 1.58).then(|| (t - 1.58) / (FULL - 1.58))
+            (t >= HOLE).then(|| (t - HOLE) / (FULL - HOLE))
         };
         let far = (cols as f32 / 2.0).hypot(rows as f32 / 2.0) + 4.0;
         for (y, x) in (0..rows).flat_map(|y| (0..cols).map(move |x| (y, x))) {
@@ -620,8 +637,9 @@ impl Opening {
                 (x as f32 + 0.5 - cols as f32 / 2.0).hypot(y as f32 + 0.5 - rows as f32 / 2.0);
             let open = hole.map_or(-1.0, |p| ease(p, 1.4) * far - from - hash(x, y) * 1.4);
             if open < 0.0 {
-                g.rect(x * s, y * s, s, s, BACKGROUND);
-                if !brief {
+                if brief {
+                    g.rect(x * s, y * s, s, s, BACKGROUND);
+                } else {
                     self.field(&mut g, t, (x, y), (cols, rows), ink);
                 }
             } else if open < 2.2 {
@@ -630,6 +648,8 @@ impl Opening {
                 let side = s - 1 - 2 * gap;
                 if open < 1.0 {
                     g.rect(x * s, y * s, s, s, BACKGROUND);
+                } else {
+                    g.fill(x * s, y * s, s, s, Rgba8Pixel::default());
                 }
                 let color = if kind < 0.2 {
                     ink
@@ -641,11 +661,14 @@ impl Opening {
                 } else {
                     g.frame(x * s + gap, y * s + gap, side, color);
                 }
+            } else {
+                g.fill(x * s, y * s, s, s, Rgba8Pixel::default());
             }
         }
         if !brief {
             self.stamp(&mut g, t, ink);
         }
+        self.last[0] = g.pixels.clone();
         g.image()
     }
 
@@ -659,6 +682,13 @@ impl Opening {
         ink: Rgb,
     ) {
         let s = self.tile;
+        // With the joint to the next ones. Nothing is drawn twice, these are most
+        // pixels of the window.
+        let mut tile = |color| {
+            g.rect(x * s, y * s, s - 1, s - 1, color);
+            g.rect(x * s + s - 1, y * s, 1, s, BACKGROUND);
+            g.rect(x * s, y * s + s - 1, s - 1, 1, BACKGROUND);
+        };
         let part = |n: i32, share: f32| (n as f32 * share) as i32;
         let (ax, ay) = (part(cols, 0.38), part(rows, 0.42));
         let single = t < 0.5
@@ -668,7 +698,7 @@ impl Opening {
         let (cw, ch) = self.small.cell;
         let (lx, ly) = (x * s + (s - cw as i32) / 2, y * s + (s - ch as i32) / 2);
         if single {
-            g.rect(x * s, y * s, s - 1, s - 1, TEXT);
+            tile(TEXT);
             g.letter(lx, ly, &self.small, b'+', BACKGROUND);
             return;
         }
@@ -676,13 +706,12 @@ impl Opening {
         let front = ease((t - 0.45) / 0.5, 1.5) * far;
         let since = front - ((x - ax) as f32).hypot((y - ay) as f32) - hash(x, y) * 1.6;
         if t < 0.45 || since < 0.0 {
-            return;
+            return tile(BACKGROUND);
         }
         if since < 1.3 && front < far {
-            g.rect(x * s, y * s, s - 1, s - 1, ink);
-            return;
+            return tile(ink);
         }
-        g.rect(x * s, y * s, s - 1, s - 1, FIELD);
+        tile(FIELD);
         let away =
             ((x as f32 / cols as f32 - 0.5) * 1.5).hypot((y as f32 / rows as f32 - 0.5) * 1.7);
         let light = (1.1 - away + (hash(x, y + 40) - 0.5) * 0.35).clamp(0.0, 1.0);
@@ -868,14 +897,20 @@ mod tests {
     #[test]
     fn opening_covers_and_then_leaves_the_window() {
         for size in [(760, 520), (300, 1300), (2500, 400), (1, 1)] {
-            let o = Opening::new(size, 1.0).unwrap();
+            let mut o = Opening::new(size, 1.0).unwrap();
             for (brief, end) in [(false, FULL), (true, BRIEF)] {
                 let first = pixels(&o.draw(0.0, brief, INK));
                 assert!(first.iter().all(|p| p.a == 255), "{size:?} {brief}");
                 let last = pixels(&o.draw(end, brief, INK));
                 assert!(last.iter().all(|p| p.a == 0), "{size:?} {brief}");
-                for i in 1..20 {
-                    let _ = o.draw(end * i as f32 / 20.0, brief, INK);
+                for i in [5, 12, 17, 19] {
+                    // Nothing is left of the pictures drawn there before.
+                    let t = end * i as f32 / 20.0;
+                    let new = Opening::new(size, 1.0).unwrap().draw(t, brief, INK);
+                    assert!(
+                        pixels(&o.draw(t, brief, INK)) == pixels(&new),
+                        "{size:?} {t}"
+                    );
                 }
             }
         }

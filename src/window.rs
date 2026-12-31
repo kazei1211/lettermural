@@ -60,8 +60,9 @@ const UNDO_STEPS: usize = 50;
 const MIN_ZONE: f32 = 0.02;
 /// How near to the side of a zone a press holds the side, in pixels.
 const REACH: f32 = 8.0;
-/// Time between two pictures of an animation.
-const BEAT: Duration = Duration::from_millis(33);
+/// Time between two pictures of an animation: 60 in a second. The timer counts whole
+/// milliseconds and rounds up.
+const BEAT: Duration = Duration::from_millis(16);
 /// A shorter wait shows nothing; what is shown stays for a moment.
 const PATIENCE: Duration = Duration::from_millis(300);
 const LEAST: Duration = Duration::from_millis(400);
@@ -725,8 +726,11 @@ impl App {
         if curtain.opening.as_ref().is_none_or(|o| o.size != size) {
             curtain.opening = Opening::new(size, ui.window().scale_factor()).ok();
         }
-        match &curtain.opening {
-            Some(opening) if t < end => ui.set_curtain(opening.draw(t, curtain.brief, ink)),
+        match &mut curtain.opening {
+            Some(opening) if t < end => {
+                ui.set_opens(Opening::opens(t, curtain.brief));
+                ui.set_curtain(opening.draw(t, curtain.brief, ink));
+            }
             _ => {
                 self.motion.curtain = None;
                 ui.set_covered(false);

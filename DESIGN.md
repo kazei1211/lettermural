@@ -19,7 +19,7 @@ The law for this window. Style: Dither terminal (68), palette: its own black, wa
   - Tones of the tiles from #F0EEEA to #7A756D.
   - A few words below at the left say what is being done.
   - Under 0.3 s of waiting shows nothing; what is shown stays 0.4 s. After an error or Cancel it goes at once.
-  - Things arrive tile by tile, fast at first, then slowing; nothing fades, bounces or flashes more than 3 times a second. 30 pictures a second at most, none when nothing waits.
+  - Things arrive tile by tile, fast at first, then slowing; nothing fades, bounces or flashes more than 3 times a second. 60 pictures a second, also at full HD; none when nothing waits.
   - Windows' "Animation effects" off: no opening, a still block with share and number, the word stands at once.
 - **Original:** a small picture of the file, the same part as the preview, below a wide screen or beside a tall one, whichever leaves the preview larger. It has the word "Original" and is only looked at.
 - **Zones:** the chosen one has a 2 px frame of ink with square corners to hold. Its middle moves it, its edges size it, everywhere else the picture moves. The pointer shows which.
