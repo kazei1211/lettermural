@@ -5,7 +5,7 @@ use crate::desktop::{self, Screen};
 use crate::pack::Reader;
 use crate::preview::dimmed;
 use crate::render::{Gpu, Pane};
-use crate::settings::Settings;
+use crate::settings::{Settings, lane};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -27,7 +27,6 @@ pub const USAGE: &str = "letterpane play FILE.lpw... [--dim PERCENT] [--seconds 
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const OWNER: PCWSTR = w!("LetterpaneOwner");
 const PANE: PCWSTR = w!("LetterpanePane");
 const TRAY: u32 = WM_APP;
 const CHECK: Duration = Duration::from_millis(500);
@@ -224,12 +223,20 @@ impl Drop for Tray {
     }
 }
 
+fn owner_class() -> PCWSTR {
+    lane(w!("LetterpaneOwner"), w!("LetterpaneOwnerTest"))
+}
+
 /// One Letterpane at a time: a new one takes the place of the running one.
 fn take_over() -> Result<HANDLE> {
     unsafe {
-        let only = CreateMutexW(None, false, w!("Local\\Letterpane"))?;
+        let only = CreateMutexW(
+            None,
+            false,
+            lane(w!("Local\\Letterpane"), w!("Local\\LetterpaneTest")),
+        )?;
         if WaitForSingleObject(only, 0) == WAIT_TIMEOUT {
-            if let Ok(other) = FindWindowW(OWNER, None) {
+            if let Ok(other) = FindWindowW(owner_class(), None) {
                 PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0))?;
             }
             if WaitForSingleObject(only, 5000) == WAIT_TIMEOUT {
@@ -379,7 +386,7 @@ fn play(o: Order) -> Result<()> {
     let _only = take_over()?;
     let (owner, timer) = unsafe {
         let module = GetModuleHandleW(None)?.into();
-        for (name, code) in [(OWNER, owner_proc as _), (PANE, pane_proc as _)] {
+        for (name, code) in [(owner_class(), owner_proc as _), (PANE, pane_proc as _)] {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(code),
                 hInstance: module,
@@ -395,7 +402,18 @@ fn play(o: Order) -> Result<()> {
         let style = WS_EX_TOOLWINDOW;
         let title = w!("Letterpane wallpaper");
         let owner = CreateWindowExW(
-            style, OWNER, title, WS_POPUP, 0, 0, 0, 0, None, None, None, None,
+            style,
+            owner_class(),
+            title,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
         )?;
         WTSRegisterSessionNotification(owner, NOTIFY_FOR_THIS_SESSION)?;
         RegisterPowerSettingNotification(

@@ -29,23 +29,32 @@ public static class Win {
   // Size of the inside in pixels.
   public static void Size(IntPtr w, int x, int y) { Box a, b; GetWindowRect(w, out a); GetClientRect(w, out b); SetWindowPos(w, IntPtr.Zero, 0, 0, x + a.R - a.L - b.R, y + a.B - a.T - b.B, 0x14); }
   public static Bitmap Shot(IntPtr w) { Box r; GetClientRect(w, out r); var b = new Bitmap(r.R, r.B); using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(w, dc, 3); g.ReleaseHdc(dc); } return b; }
+  // Share of the points, every 7th each way, that differ between two pictures.
+  public static double Differ(Bitmap a, Bitmap b) {
+    if (a.Size != b.Size) return 1; int n = 0, d = 0;
+    for (int y = 3; y < a.Height; y += 7) for (int x = 3; x < a.Width; x += 7) { n++; if (a.GetPixel(x, y) != b.GetPixel(x, y)) d++; }
+    return (double)d / n;
+  }
   [StructLayout(LayoutKind.Sequential)] struct Dot { public int X, Y; }
   [DllImport("user32")] static extern bool ClientToScreen(IntPtr w, ref Dot p);
   public static int[] Origin(IntPtr w) { var p = new Dot(); ClientToScreen(w, ref p); return new[] { p.X, p.Y }; }
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
-  // The window of the running wallpaper process, 0 without one.
-  public static IntPtr Owner() { return FindWindow("LetterpaneOwner", null); }
+  // The window of the wallpaper process of the tests, 0 without one. The user's has another class.
+  public static IntPtr Owner() { return FindWindow("LetterpaneOwnerTest", null); }
   static IntPtr At(int x, int y) { return (IntPtr)((y << 16) | (x & 0xffff)); }
   public static void Drag(IntPtr w, int x, int y, int x2, int y2) {
     PostMessage(w, 0x200, IntPtr.Zero, At(x, y)); PostMessage(w, 0x201, (IntPtr)1, At(x, y));
     for (int i = 1; i <= 8; i++) { PostMessage(w, 0x200, (IntPtr)1, At(x + (x2 - x) * i / 8, y + (y2 - y) * i / 8)); System.Threading.Thread.Sleep(15); }
     PostMessage(w, 0x202, IntPtr.Zero, At(x2, y2)); System.Threading.Thread.Sleep(60);
   }
+  public static void Leave(IntPtr w) { PostMessage(w, 0x200, IntPtr.Zero, At(4, 4)); }
   public static void Key(IntPtr w, int key) { PostMessage(w, 0x100, (IntPtr)key, (IntPtr)1); PostMessage(w, 0x101, (IntPtr)key, (IntPtr)(unchecked((int)0xC0000001))); System.Threading.Thread.Sleep(40); }
 }
 '@
-$exe = Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe'
-function New-Home($name, $text) {
+$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
+# -First: as if the program was never opened, so the full opening plays.
+function New-Home($name, $text, [switch]$First) {
+    if (-not $First) { $text = "opened true`n$text" }
     $env:LETTERPANE_HOME = Join-Path $env:TEMP "letterpane-test\home-$name"
     $null = New-Item -ItemType Directory -Force $env:LETTERPANE_HOME
     [IO.File]::WriteAllText("$env:LETTERPANE_HOME\settings.txt", $text)

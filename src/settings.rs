@@ -5,6 +5,7 @@ use crate::glyphs::Set;
 use crate::letters::{Rgb, Zone};
 use crate::shrink::{Crop, Turn, fill};
 use std::path::{Path, PathBuf};
+use windows::core::PCWSTR;
 
 pub const CELLS: [(usize, usize); 3] = [(6, 12), (8, 16), (12, 24)];
 pub const RED: Rgb = [0xF0, 0x38, 0x4F];
@@ -220,6 +221,12 @@ impl Default for Settings {
 /// `LETTERPANE_HOME` is for tests, so they never touch the user's settings.
 pub fn test_home() -> Option<PathBuf> {
     std::env::var_os("LETTERPANE_HOME").map(PathBuf::from)
+}
+
+/// The first name, or in tests the second, so that a test never meets the
+/// window or the wallpaper the user has open.
+pub fn lane(real: PCWSTR, test: PCWSTR) -> PCWSTR {
+    if test_home().is_some() { test } else { real }
 }
 
 pub fn home() -> PathBuf {

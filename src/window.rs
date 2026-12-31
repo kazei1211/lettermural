@@ -859,7 +859,14 @@ fn choose_file() {
 fn only_one() -> bool {
     unsafe {
         // Never closed: held until the program ends.
-        let _ = CreateMutexW(None, false, w!("Local\\LetterpaneSettings"));
+        let _ = CreateMutexW(
+            None,
+            false,
+            settings::lane(
+                w!("Local\\LetterpaneSettings"),
+                w!("Local\\LetterpaneSettingsTest"),
+            ),
+        );
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }

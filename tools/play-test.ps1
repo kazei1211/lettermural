@@ -52,7 +52,7 @@ public static class Lp {
 }
 '@
 $ErrorActionPreference = "Stop"
-$exe = Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe'
+$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
 $dir = Join-Path $env:TEMP 'letterpane-test'
 $null = New-Item -ItemType Directory -Force $dir
 $script:failed = 0
@@ -95,7 +95,7 @@ $p1 = Start-Wall 'one'
 $p2 = $null
 try {
     Check 'plays' (Wait-Line 'one' 'playing') ((Get-Content "$dir\one.err") -join ' ')
-    $script:owner = [Lp]::Find($p1.Id, 'LetterpaneOwner')[0]
+    $script:owner = [Lp]::Find($p1.Id, 'LetterpaneOwnerTest')[0]
     $panes = [Lp]::Find($p1.Id, 'LetterpanePane')
     Check 'one window per screen' ($panes.Count -eq $sizes.Count) $panes.Count
     if ($Picture) { [Lp]::Shoot($Picture) }
@@ -156,7 +156,7 @@ try {
     $p2 = Start-Wall 'two'
     $ended = $p1.WaitForExit(5000)
     Check 'a second start takes over' ($ended -and $p1.ExitCode -eq 0 -and (Wait-Line 'two' 'playing')) @(Get-Lines 'one')[-1]
-    $script:owner = [Lp]::Find($p2.Id, 'LetterpaneOwner')[0]
+    $script:owner = [Lp]::Find($p2.Id, 'LetterpaneOwnerTest')[0]
     $null = [Lp]::Menu($p2.Id, $owner, 0x51)
     Check 'menu quits' ($p2.WaitForExit(3000) -and $p2.ExitCode -eq 0)
 

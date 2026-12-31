@@ -4,7 +4,7 @@
 # Runs are separated by commas: none, or all, part or still with an optional
 # number of frames per second. -Cover also draws where windows cover the screen.
 param([string]$Runs = 'none,part,none,all', [int]$Seconds = 9, [switch]$Cover)
-$exe = Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe'
+$exe = if ($env:LETTERPANE_EXE) { $env:LETTERPANE_EXE } else { Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe' }
 $temp = $env:TEMP
 $dwm = (Get-Process dwm | Select-Object -First 1).Id
 $max = [double](nvidia-smi --query-gpu=clocks.max.gr --format=csv,noheader,nounits)
