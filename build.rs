@@ -37,6 +37,9 @@ fn main() {
     slint_build::compile_with_config("ui/window.slint", config).expect("ui/window.slint");
     // Libraries of Windows from its own folder only (LOAD_LIBRARY_SEARCH_SYSTEM32).
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    // Loaded only by the process that asks for updates.
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winhttp.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     println!("cargo:rerun-if-changed=ui/icon.ico");
     winresource::WindowsResource::new()
         .set_icon("ui/icon.ico")

@@ -23,7 +23,8 @@ Start `lettermural` without a command. Drop in a picture or video, adjust it in 
 - `lettermural start` plays what was applied last, `lettermural quit` ends the wallpaper.
 - The preview of a video plays while the window is in front. In the timeline below it you look around in the video and choose the section that becomes the wallpaper, up to the full length (at most an hour).
 - Drag the preview to choose the visible part, the wheel zooms. "All" shows all screens as they lie on the desktop.
-- "Settings" has light and dark colors, themes, the start with Windows, the opening, animations, version and the links to GitHub. Lettermural never goes online itself; the links open in your browser.
+- "Settings" has light and dark colors, themes, the start with Windows, the opening, animations, version, updates and the link to GitHub.
+- "Check for updates" asks GitHub for the newest version; "Update" fetches it, compares its checksum, puts it in place and starts the window and the wallpaper again. Lettermural goes online only when you press these two buttons, and sends nothing about you, your files or your settings.
 - The small "Original" beside the preview shows the same part of the file, for a video the same moment.
 - The first start plays a short opening (2 s), later ones only its end (0.55 s); any key, click or dropped file ends it. Reading, converting and putting it on the desktop share one tile animation with the share done. With Windows' "Animation effects" off, or "Reduced" in Settings, there is no opening and the tiles stand still.
 
@@ -55,13 +56,13 @@ The program has windows, so PowerShell shows its output but does not wait for it
 - `tools/desktop-test.ps1` measures the visible wallpaper on an empty desktop
 
 ## Security
-- No internet, no account, no tracking, no administrator rights.
+- No account, no tracking, no administrator rights. The internet is used only by a process of its own, after you press "Check for updates" or "Update", always encrypted and only to GitHub. The checksum finds a damaged download; it comes from the same page, so it does not protect against somebody who took over that page.
 - Pictures and videos are opened with the readers of Windows, in a separate process that may use 1 GB of memory and 10 % of the processor and start no other program. It is not a full sandbox: it runs with the rights of your account, so keep Windows up to date.
 - Libraries are loaded from Windows' own folder only.
 - Found a hole? Please report it privately: "Security" on GitHub, "Report a vulnerability".
 
 ## Releasing
-`tools/release.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) builds the installer, the zip and the checksums into `target/release-files`. `tools/setup-test.ps1` installs, updates and uninstalls it with settings of its own.
+`tools/release.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) builds the installer, the zip and the checksums into `target/release-files`. `tools/setup-test.ps1` installs, updates and uninstalls it with settings of its own. `tools/update-test.ps1` tests the update inside the app against a stand-in for GitHub; the app looks for `lettermural-VERSION.zip` and `SHA256SUMS.txt` in the newest release, so these names must stay.
 
 ## Tests
 `cargo test`, and `cargo test limits_hold -- --ignored` for the limits of the converter. `tools/play-test.ps1` tests the running wallpaper: pauses, menu, lost windows, leaks; `tools/window-test.ps1` tests the settings window (build with `--release` first; `LETTERMURAL_EXE` names another program file). Both set `LETTERMURAL_HOME`: own settings, and a wallpaper you have running is left alone. `LETTERMURAL_STILL` acts as if Windows' animation effects were off.

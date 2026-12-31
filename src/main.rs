@@ -18,6 +18,7 @@ mod scene;
 mod settings;
 mod shrink;
 mod tiles;
+mod update;
 mod window;
 
 use windows::Win32::System::Console::*;
@@ -49,7 +50,10 @@ fn main() {
         console();
     }
     let result = match command.as_deref() {
-        None => window::run(),
+        None => window::run(None),
+        // After an update, with the number of the process it takes the place of.
+        Some("updated") => window::run(args.next().and_then(|a| a.parse().ok())),
+        Some("update") => update::run(args),
         Some("play") => play::run(args),
         Some("start") => play::start(),
         Some("quit") => play::quit(),

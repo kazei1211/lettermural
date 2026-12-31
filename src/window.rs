@@ -12,7 +12,8 @@ use crate::settings::{
 };
 use crate::shrink::Crop;
 use crate::tiles::{self, Opening, Place};
-use crate::{autostart, desktop};
+use crate::update::{self, Version};
+use crate::{autostart, desktop, play};
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{Key as Pressed, NamedKey};
 use slint::winit_030::winit::window::Theme;
@@ -27,10 +28,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateMutexW};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -54,7 +57,6 @@ const ACCENTS: [(&str, Rgb); 5] = [
     ("Violet", [0xA6, 0x6C, 0xFF]),
 ];
 const HOME_PAGE: PCWSTR = w!("https://github.com/kazei1211/lettermural");
-const NEWS_PAGE: PCWSTR = w!("https://github.com/kazei1211/lettermural/releases");
 /// Pictures in the timeline.
 const THUMBS: usize = 12;
 /// Seconds of the shortest part of a video that can be chosen.
@@ -447,12 +449,22 @@ struct App {
     front: bool,
     apply: Option<Arc<Work>>,
     trouble: Option<String>,
+    news: News,
     zones: Rc<VecModel<Frame>>,
     autostart: bool,
     motion: Motion,
 }
 
-/// A running conversion.
+/// The search for a newer version, and getting it.
+#[derive(Default)]
+struct News {
+    work: Option<Arc<Work>>,
+    found: Option<Version>,
+    /// The new program is in place; it starts when this window is closed.
+    ready: bool,
+}
+
+/// A running conversion or download.
 #[derive(Default)]
 struct Work {
     ended: AtomicBool,
@@ -1565,6 +1577,125 @@ impl App {
     }
 }
 
+impl App {
+    fn tell(&self, text: &str, bad: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let found = self.news.found;
+        ui.set_news(if self.news.work.is_some() {
+            1
+        } else {
+            i32::from(found.is_some()) * 2
+        });
+        ui.set_news_version(found.map(update::name).unwrap_or_default().into());
+        ui.set_news_text(text.into());
+        ui.set_news_bad(bad);
+    }
+
+    /// The button: looks for a newer version, gets the one it found, or cancels.
+    fn update(&mut self) {
+        if let Some(work) = self.news.work.take() {
+            work.cancel();
+            return self.tell("", false);
+        }
+        let work = Arc::new(Work::default());
+        self.news.work = Some(work.clone());
+        let Some(new) = self.news.found else {
+            self.tell("Asking GitHub…", false);
+            std::thread::spawn(move || {
+                let mut found = None;
+                let result = ask(&work, &["update", "check"], |line| {
+                    found = line.strip_prefix("latest ").and_then(update::version);
+                });
+                later(move |app| app.checked(result, found, &work));
+            });
+            return;
+        };
+        self.tell("Downloading…", false);
+        std::thread::spawn(move || {
+            let result = ask(&work, &["update", "get", &update::name(new)], |line| {
+                let (work, text) = (work.clone(), format!("Downloading, {line}"));
+                if line.ends_with('%') {
+                    later(move |app| {
+                        if app.works_on(&work) {
+                            app.tell(&text, false);
+                        }
+                    });
+                }
+            });
+            later(move |app| app.fetched(result, &work));
+        });
+    }
+
+    /// Not cancelled since.
+    fn works_on(&self, work: &Arc<Work>) -> bool {
+        let now = self.news.work.as_ref();
+        now.is_some_and(|w| Arc::ptr_eq(w, work))
+    }
+
+    fn checked(
+        &mut self,
+        result: std::result::Result<(), String>,
+        found: Option<Version>,
+        work: &Arc<Work>,
+    ) {
+        if !self.works_on(work) {
+            return;
+        }
+        self.news.work = None;
+        self.news.found = found.filter(|v| update::is_newer(*v));
+        match (result, self.news.found) {
+            (Err(e), _) => self.tell(&e, true),
+            (_, None) => self.tell("You have the newest version.", false),
+            _ => self.tell(
+                "A newer version is there. The window and the wallpaper start again with it, your settings stay.",
+                false,
+            ),
+        }
+    }
+
+    fn fetched(&mut self, result: std::result::Result<(), String>, work: &Arc<Work>) {
+        if !self.works_on(work) {
+            return;
+        }
+        self.news.work = None;
+        // Started while it was downloading: that goes first.
+        if result.is_ok() && self.apply.is_some() {
+            return self.tell("Press Update again when converting is done.", false);
+        }
+        let result = result.and_then(|()| {
+            std::env::current_exe()
+                .and_then(|program| update::swap(&program))
+                .map_err(|e| format!("The program cannot be replaced, nothing was changed: {e}"))
+        });
+        if let Err(e) = result {
+            return self.tell(&e, true);
+        }
+        self.news.ready = true;
+        let _ = slint::quit_event_loop();
+    }
+}
+
+/// Runs this program for something and hands over what it says, line by line.
+fn ask(work: &Work, args: &[&str], mut hear: impl FnMut(&str)) -> std::result::Result<(), String> {
+    let mut child = program(args)
+        .and_then(|mut c| c.spawn())
+        .map_err(|e| e.to_string())?;
+    let (out, errors) = (child.stdout.take(), child.stderr.take());
+    if let Ok(mut c) = work.child.lock() {
+        *c = Some(child);
+    }
+    // Cancelled before there was something to end.
+    if work.ended.load(Relaxed) {
+        work.cancel();
+    }
+    let lines = out.into_iter().flat_map(|o| BufReader::new(o).lines());
+    lines.map_while(|l| l.ok()).for_each(|line| hear(&line));
+    let text = reason(errors);
+    let child = work.child.lock().ok().and_then(|mut c| c.take());
+    let good = child.is_some_and(|mut c| c.wait().is_ok_and(|s| s.success()));
+    if good { Ok(()) } else { Err(text) }
+}
+
 fn convert(
     work: &Arc<Work>,
     jobs: &[(usize, Vec<String>)],
@@ -1586,35 +1717,15 @@ fn convert(
         };
         say(0.0);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut child = program(&args)
-            .and_then(|mut c| c.spawn())
-            .map_err(|e| e.to_string())?;
-        let (out, errors) = (child.stdout.take(), child.stderr.take());
-        if let Ok(mut c) = work.child.lock() {
-            *c = Some(child);
-        }
-        // Cancelled between two files.
-        if work.ended.load(Relaxed) {
-            work.cancel();
-        }
-        for line in out
-            .into_iter()
-            .flat_map(|o| BufReader::new(o).lines())
-            .map_while(|l| l.ok())
-        {
+        let result = ask(work, &args, |line| {
             if let Some(percent) = line.strip_suffix(" %").and_then(|p| p.parse().ok()) {
                 say(percent);
             }
-        }
-        let text = reason(errors);
-        let child = work.child.lock().ok().and_then(|mut c| c.take());
-        let good = child.is_some_and(|mut c| c.wait().is_ok_and(|s| s.success()));
+        });
         if work.ended.load(Relaxed) {
             return Ok(());
         }
-        if !good {
-            return Err(text);
-        }
+        result?;
     }
     Ok(())
 }
@@ -1780,10 +1891,9 @@ fn windows_is_light() -> bool {
     asked.is_ok() && light != 0
 }
 
-/// Shows one of the program's own pages in the browser of the user. Lettermural itself
-/// never goes online.
-fn browse(page: PCWSTR) {
-    unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
+/// Shows the page of the program in the browser of the user.
+fn browse() {
+    unsafe { ShellExecuteW(None, w!("open"), HOME_PAGE, None, None, SW_SHOWNORMAL) };
 }
 
 /// Windows' own dialog, on its own thread so that the preview goes on.
@@ -1846,7 +1956,16 @@ fn only_one() -> bool {
     }
 }
 
-pub fn run() -> Result<()> {
+/// After an update, `before` is the process of the old window.
+pub fn run(before: Option<u32>) -> Result<()> {
+    if let Some(before) = before {
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, before) {
+                WaitForSingleObject(process, 10_000);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
     if !only_one() {
         return Ok(());
     }
@@ -1858,12 +1977,16 @@ pub fn run() -> Result<()> {
         return Err("No screen.".into());
     }
     autostart::refresh();
+    update::tidy();
+    if before.is_some() {
+        update::tell_windows();
+    }
     let mut s = Settings::load();
     let model = s.walls.first().cloned().unwrap_or_default();
     s.walls.resize(screens.len(), model);
     settings::clean(&s);
     let still = stands(s.config.motion);
-    let curtain = (!still && s.config.opening != 2).then_some(Curtain {
+    let curtain = (!still && s.config.opening != 2 && before.is_none()).then_some(Curtain {
         brief: s.config.opened && s.config.opening == 0,
         since: None,
         opening: None,
@@ -1916,6 +2039,7 @@ pub fn run() -> Result<()> {
         front: false,
         apply: None,
         trouble: None,
+        news: News::default(),
         zones,
         autostart: autostart::is_on(),
         motion: Motion {
@@ -1927,6 +2051,13 @@ pub fn run() -> Result<()> {
     }));
     connect(&ui);
     with(|a| {
+        if before.is_some() {
+            ui.set_page(true);
+            a.tell(
+                concat!("Updated to version ", env!("CARGO_PKG_VERSION"), "."),
+                false,
+            );
+        }
         a.dress();
         ui.set_curtain(image(&a.paper.back, (1, 1)));
         a.load();
@@ -1946,7 +2077,20 @@ pub fn run() -> Result<()> {
         if let Some(work) = &app.apply {
             work.cancel();
         }
-        app.s.save()?;
+        if let Some(work) = &app.news.work {
+            work.cancel();
+        }
+        let saved = app.s.save();
+        if app.news.ready {
+            // Both are the new program; the new wallpaper takes the place of the old one.
+            if play::runs() {
+                let _ = start();
+            }
+            Command::new(std::env::current_exe()?)
+                .args(["updated", &std::process::id().to_string()])
+                .spawn()?;
+        }
+        saved?;
     }
     Ok(())
 }
@@ -2142,7 +2286,8 @@ fn connect(ui: &Main) {
     ui.on_set_paper(|i| with(|a| a.configure(|c| c.paper = i as usize)));
     ui.on_set_opening(|i| with(|a| a.configure(|c| c.opening = i as usize)));
     ui.on_set_motion(|i| with(|a| a.configure(|c| c.motion = i as usize)));
-    ui.on_browse(|news| browse(if news { NEWS_PAGE } else { HOME_PAGE }));
+    ui.on_browse(browse);
+    ui.on_update(|| with(App::update));
     ui.on_set_autostart(|| {
         with(|a| {
             match autostart::set(!a.autostart) {

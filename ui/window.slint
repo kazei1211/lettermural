@@ -140,8 +140,13 @@ export component Main inherits Window {
     callback set-opening(int);
     callback set-motion(int);
     callback set-autostart();
-    // The news, or the page of the program.
-    callback browse(bool);
+    callback browse();
+    // The search for updates: 0 rests, 1 works, 2 has found one.
+    in property <int> news;
+    in property <string> news-text;
+    in property <bool> news-bad;
+    in property <string> news-version;
+    callback update();
 
     in property <string> status;
     in property <bool> trouble;
@@ -156,7 +161,7 @@ export component Main inherits Window {
     // No room for the section beside its buttons.
     property <bool> narrow;
     // The settings of the window itself are shown.
-    property <bool> page;
+    in-out property <bool> page;
     property <bool> mixing;
     property <int> seen: Seen.count;
     changed seen => {
@@ -632,14 +637,20 @@ export component Main inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 8px;
-                                Label { text: "About"; more: "Lettermural never goes online. These buttons open its page on GitHub in your browser."; }
+                                Label { text: "About"; more: "Lettermural goes online only when you press Check for updates or Update. It then asks GitHub for the newest version and sends nothing about you, your pictures or your settings; as with every page, GitHub sees your internet address. The button GitHub opens the page of Lettermural in your browser."; }
                                 Words { text: "Lettermural " + root.version + ", free software under the GPL 3"; wrap: word-wrap; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;
-                                    Key-button { text: "Check for updates"; clicked => { root.browse(true); } }
-                                    Key-button { text: "GitHub"; clicked => { root.browse(false); } }
+                                    Key-button {
+                                        text: root.news == 1 ? "Cancel" : root.news == 2 ? "Update to " + root.news-version : "Check for updates";
+                                        // The update starts the window and the wallpaper again.
+                                        enabled: root.news != 2 || !root.busy;
+                                        clicked => { root.update(); }
+                                    }
+                                    Key-button { text: "GitHub"; clicked => { root.browse(); } }
                                 }
+                                if root.news-text != "": Words { text: root.news-text; color: root.news-bad ? Ink.danger : Ink.muted; wrap: word-wrap; }
                             }
                         }
                     }

@@ -253,6 +253,11 @@ fn take_over() -> Result<HANDLE> {
     }
 }
 
+/// Whether a wallpaper runs, also one of another copy of the program.
+pub fn runs() -> bool {
+    unsafe { FindWindowW(owner_class(), None) }.is_ok()
+}
+
 /// Waits for a message or until `until`. The panes are children of Explorer's
 /// window, so not answering messages here would make Explorer hang.
 fn wait(timer: HANDLE, until: Option<Instant>) -> windows::core::Result<()> {
