@@ -119,11 +119,18 @@ pub fn real_pixels() -> windows::core::Result<()> {
 }
 
 /// Width and height of each screen, in the order `play` uses them.
+pub fn screen_sizes() -> Vec<(usize, usize)> {
+    let size = |s: &Screen| {
+        let a = s.area;
+        ((a.right - a.left) as usize, (a.bottom - a.top) as usize)
+    };
+    screens().iter().map(size).collect()
+}
+
 pub fn print_screens() -> Result<(), Box<dyn std::error::Error>> {
     real_pixels()?;
-    for screen in screens() {
-        let a = screen.area;
-        println!("{} {}", a.right - a.left, a.bottom - a.top);
+    for (w, h) in screen_sizes() {
+        println!("{w} {h}");
     }
     Ok(())
 }

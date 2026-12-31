@@ -210,7 +210,7 @@ fn pictures_keep_colors_transparency_and_direction() {
     let want = want(12, 4);
     picture(&file.0, &GUID_ContainerFormatPng);
     assert_eq!(media::kind(&file.0).unwrap(), Kind::Png);
-    let s = media::picture(&file.0, Kind::Png, &want).unwrap();
+    let s = media::picture(&file.0, Kind::Png, &|_| want).unwrap();
     assert!(is_red(s.color[0]) && s.color[11].iter().all(|v| *v > 0.99));
     assert!(
         s.color[36..].iter().flatten().all(|v| *v < 0.01),
@@ -219,7 +219,7 @@ fn pictures_keep_colors_transparency_and_direction() {
 
     picture(&file.0, &GUID_ContainerFormatJpeg);
     assert_eq!(media::kind(&file.0).unwrap(), Kind::Jpeg);
-    let s = media::picture(&file.0, Kind::Jpeg, &want).unwrap();
+    let s = media::picture(&file.0, Kind::Jpeg, &|_| want).unwrap();
     assert!(is_red(s.color[0]) && s.light[23] > 0.98);
 
     // The note of a camera: turn by 90 degrees with the clock.
@@ -227,7 +227,7 @@ fn pictures_keep_colors_transparency_and_direction() {
     let note = b"\xFF\xE1\x00\x22Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
     bytes.splice(2..2, *note);
     std::fs::write(&file.0, bytes).unwrap();
-    let s = media::picture(&file.0, Kind::Jpeg, &self::want(8, 6)).unwrap();
+    let s = media::picture(&file.0, Kind::Jpeg, &|_| self::want(8, 6)).unwrap();
     assert!(
         is_red(s.color[0]) && is_red(s.color[7]),
         "red must be on top now"

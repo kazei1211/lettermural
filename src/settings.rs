@@ -1,0 +1,464 @@
+//! What the user chose, for each screen, and what is on the desktop now. Kept
+//! as a text file of lines "name value"; anything unreadable gets its default.
+
+use crate::glyphs::Set;
+use crate::letters::{Rgb, Zone};
+use crate::shrink::{Crop, Turn, fill};
+use std::path::{Path, PathBuf};
+
+pub const CELLS: [(usize, usize); 3] = [(6, 12), (8, 16), (12, 24)];
+pub const RED: Rgb = [0xF0, 0x38, 0x4F];
+pub const TEXT: Rgb = [0xF0, 0xEE, 0xEA];
+pub const BACKGROUND: Rgb = [0x0B; 3];
+pub const MAX_ZONES: usize = 8;
+/// Beyond this a tolerance takes nearly every color anyway.
+pub const MOST_TOLERANCE: f32 = 0.6;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Plain,
+    Original,
+    Selective,
+}
+
+/// A color that is replaced, in the whole picture or in a part of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub pick: Rgb,
+    pub tolerance: f32,
+    pub accent: Rgb,
+    /// Takes every color, whatever `pick` says.
+    pub all: bool,
+    /// Left, top, width, height as shares of the picture, so it stays on its
+    /// motif when another part of the picture is shown.
+    pub area: Option<[f32; 4]>,
+}
+
+impl Default for Spot {
+    fn default() -> Self {
+        Self {
+            pick: [200, 40, 40],
+            tolerance: 0.2,
+            accent: RED,
+            all: false,
+            area: None,
+        }
+    }
+}
+
+/// The wallpaper of one screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wall {
+    pub path: PathBuf,
+    /// Width by height of the picture, known once it was opened.
+    pub shape: f64,
+    pub start: f64,
+    pub set: Set,
+    pub size: usize,
+    pub mode: Mode,
+    pub contrast: f32,
+    pub fps: u8,
+    pub focus: (f64, f64),
+    pub spots: Vec<Spot>,
+}
+
+impl Default for Wall {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            shape: 0.0,
+            start: 0.0,
+            set: Set::Ascii,
+            size: 1,
+            mode: Mode::Plain,
+            contrast: 1.0,
+            fps: 15,
+            focus: (0.5, 0.5),
+            spots: vec![Spot::default()],
+        }
+    }
+}
+
+fn hex([r, g, b]: Rgb) -> String {
+    format!("{r:02X}{g:02X}{b:02X}")
+}
+
+pub fn color(text: &str) -> Option<Rgb> {
+    let n = u32::from_str_radix(text, 16)
+        .ok()
+        .filter(|_| text.len() == 6 && text.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+impl Wall {
+    /// Columns, rows and shape of the wallpaper on a screen of this size.
+    pub fn grid(&self, screen: (usize, usize)) -> (usize, usize, f64) {
+        let cell = CELLS[self.size];
+        let (cols, rows) = (screen.0.div_ceil(cell.0), screen.1.div_ceil(cell.1));
+        (cols, rows, (cols * cell.0) as f64 / (rows * cell.1) as f64)
+    }
+
+    /// The visible part as shares of the picture.
+    pub fn visible(&self, screen: (usize, usize)) -> Crop {
+        let shape = if self.shape > 0.0 { self.shape } else { 1.0 };
+        let c = fill(
+            (shape, 1.0),
+            1.0,
+            Turn::from_exif(1),
+            self.grid(screen).2,
+            self.focus,
+        );
+        Crop {
+            x: c.x / shape,
+            w: c.w / shape,
+            ..c
+        }
+    }
+
+    /// The spots as shares of the wallpaper, without those out of sight.
+    pub fn zones(&self, screen: (usize, usize)) -> Vec<Zone> {
+        let seen = self.visible(screen);
+        let side = |at: f32, long: f32, from: f64, size: f64| {
+            let to = |v: f32| ((f64::from(v) - from) / size).clamp(0.0, 1.0) as f32;
+            (to(at), to(at + long) - to(at))
+        };
+        self.spots
+            .iter()
+            .filter_map(|s| {
+                let (x, y, w, h) = match s.area {
+                    None => (0.0, 0.0, 1.0, 1.0),
+                    Some([x, y, w, h]) => {
+                        let (x, w) = side(x, w, seen.x, seen.w);
+                        let (y, h) = side(y, h, seen.y, seen.h);
+                        (x, y, w, h)
+                    }
+                };
+                (w > 0.0 && h > 0.0).then_some(Zone {
+                    pick: s.pick,
+                    tolerance: if s.all { 1.0 } else { s.tolerance },
+                    accent: s.accent,
+                    area: [x, y, w, h],
+                })
+            })
+            .collect()
+    }
+
+    /// The options of `letterpane convert`, without the two files.
+    pub fn options(&self, screen: (usize, usize)) -> Vec<String> {
+        let set = ["ascii", "blocks", "dots"][self.set as usize];
+        let mut o: Vec<String> = [
+            "--screen",
+            &screen.0.to_string(),
+            &screen.1.to_string(),
+            "--size",
+            ["s", "m", "l"][self.size],
+            "--set",
+            set,
+            "--contrast",
+            &self.contrast.to_string(),
+            "--focus",
+            &self.focus.0.to_string(),
+            &self.focus.1.to_string(),
+            "--start",
+            &self.start.to_string(),
+            "--fps",
+            &self.fps.to_string(),
+        ]
+        .map(String::from)
+        .to_vec();
+        match self.mode {
+            Mode::Plain => o.push("--mono".into()),
+            Mode::Original => o.push("--original".into()),
+            Mode::Selective => {
+                let zones = self.zones(screen);
+                if zones.is_empty() {
+                    o.push("--mono".into());
+                }
+                for z in zones {
+                    let [x, y, w, h] = z.area;
+                    let (pick, accent) = (hex(z.pick), hex(z.accent));
+                    o.push("--accent".into());
+                    o.push(format!("{pick},{},{accent},{x},{y},{w},{h}", z.tolerance));
+                }
+            }
+        }
+        o
+    }
+}
+
+/// A converted wallpaper and what it was made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub from: String,
+    pub file: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub dim: u32,
+    pub theme: usize,
+    pub same: bool,
+    pub walls: Vec<Wall>,
+    /// On the desktop: one per screen, and its dimming.
+    pub shown: Vec<Made>,
+    pub shown_dim: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            dim: 15,
+            theme: 0,
+            same: true,
+            walls: Vec::new(),
+            shown: Vec::new(),
+            shown_dim: 15,
+        }
+    }
+}
+
+/// `LETTERPANE_HOME` is for tests, so they never touch the user's settings.
+pub fn test_home() -> Option<PathBuf> {
+    std::env::var_os("LETTERPANE_HOME").map(PathBuf::from)
+}
+
+pub fn home() -> PathBuf {
+    test_home().unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Letterpane")
+    })
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        std::fs::read_to_string(home().join("settings.txt"))
+            .map(|text| Self::read(&text))
+            .unwrap_or_default()
+    }
+
+    /// Written beside the old file first, so a fault never leaves half a file.
+    pub fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(home())?;
+        let part = home().join("settings.txt.part");
+        std::fs::write(&part, self.write())?;
+        std::fs::rename(part, home().join("settings.txt"))
+    }
+
+    fn write(&self) -> String {
+        let mut lines = vec![
+            format!("dim {}", self.dim),
+            format!("theme {}", self.theme),
+            format!("same {}", self.same),
+        ];
+        for w in &self.walls {
+            lines.push("screen".into());
+            lines.push(format!("path {}", w.path.display()));
+            lines.push(format!("shape {}", w.shape));
+            lines.push(format!("start {}", w.start));
+            lines.push(format!("set {}", w.set as u8));
+            lines.push(format!("size {}", w.size));
+            lines.push(format!("colors {}", w.mode as u8));
+            lines.push(format!("contrast {}", w.contrast));
+            lines.push(format!("fps {}", w.fps));
+            lines.push(format!("focus {} {}", w.focus.0, w.focus.1));
+            for s in &w.spots {
+                let mut line = format!(
+                    "zone {} {} {} {}",
+                    hex(s.pick),
+                    s.tolerance,
+                    hex(s.accent),
+                    s.all
+                );
+                for v in s.area.iter().flatten() {
+                    line += &format!(" {v}");
+                }
+                lines.push(line);
+            }
+        }
+        lines.push(format!("shown-dim {}", self.shown_dim));
+        for m in &self.shown {
+            lines.push(format!("made {}", m.from));
+            lines.push(format!("file {}", m.file.display()));
+        }
+        lines.join("\n") + "\n"
+    }
+
+    fn read(text: &str) -> Self {
+        let mut s = Self::default();
+        let mut made = None;
+        for line in text.lines() {
+            let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+            let share = |t: &str| t.parse().ok().filter(|v| (0.0..=1.0).contains(v));
+            let within = |low: f64, high: f64| {
+                value
+                    .parse()
+                    .ok()
+                    .filter(|v: &f64| (low..=high).contains(v))
+            };
+            // Each returns None for a value that makes no sense: it is skipped.
+            let _ = (|| {
+                match name {
+                    "dim" => s.dim = within(0.0, 90.0)? as u32,
+                    "shown-dim" => s.shown_dim = within(0.0, 90.0)? as u32,
+                    "theme" => s.theme = within(0.0, 4.0)? as usize,
+                    "same" => s.same = value.parse().ok()?,
+                    "screen" => s.walls.push(Wall {
+                        spots: Vec::new(),
+                        ..Default::default()
+                    }),
+                    "made" => made = Some(value.to_string()),
+                    "file" => s.shown.push(Made {
+                        from: made.take()?,
+                        file: value.into(),
+                    }),
+                    _ => {
+                        let w = s.walls.last_mut()?;
+                        match name {
+                            "path" => w.path = value.into(),
+                            "shape" => w.shape = within(0.0, 1e4)?,
+                            "start" => w.start = within(0.0, 1e6)?,
+                            "set" => w.set = Set::from_number(value.parse().ok()?)?,
+                            "size" => w.size = within(0.0, 2.0)? as usize,
+                            "colors" => {
+                                w.mode = *[Mode::Plain, Mode::Original, Mode::Selective]
+                                    .get(value.parse::<usize>().ok()?)?;
+                            }
+                            "contrast" => w.contrast = within(0.1, 5.0)? as f32,
+                            "fps" => w.fps = within(1.0, 60.0)? as u8,
+                            "focus" => {
+                                let (x, y) = value.split_once(' ')?;
+                                let share = |t: &str| {
+                                    t.parse().ok().filter(|v: &f64| (0.0..=1.0).contains(v))
+                                };
+                                w.focus = (share(x)?, share(y)?);
+                            }
+                            "zone" if w.spots.len() < MAX_ZONES => {
+                                let v: Vec<&str> = value.split(' ').collect();
+                                let area = match v.get(4..)? {
+                                    [] => None,
+                                    a => {
+                                        let a = a.iter().map(|t| share(t));
+                                        Some(a.collect::<Option<Vec<f32>>>()?.try_into().ok()?)
+                                    }
+                                };
+                                w.spots.push(Spot {
+                                    pick: color(v[0])?,
+                                    tolerance: share(v[1])?,
+                                    accent: color(v[2])?,
+                                    all: v[3].parse().ok()?,
+                                    area,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(())
+            })();
+        }
+        for w in &mut s.walls {
+            if w.spots.is_empty() {
+                w.spots.push(Spot::default());
+            }
+        }
+        s
+    }
+}
+
+/// Says whether a wallpaper has to be made again: same file, unchanged, and the
+/// same options.
+pub fn origin(path: &Path, options: &[String]) -> String {
+    let about = std::fs::metadata(path).ok().map(|m| {
+        let changed = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        (m.len(), changed.unwrap_or_default().as_millis())
+    });
+    let (size, time) = about.unwrap_or_default();
+    format!("{size} {time} {} {}", options.join(" "), path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDE: (usize, usize) = (2560, 1440);
+    const TALL: (usize, usize) = (1080, 2560);
+
+    #[test]
+    fn settings_survive_the_file() {
+        let wall = Wall {
+            path: "C:\\Bilder und so\\ä b.mp4".into(),
+            shape: 1.7,
+            start: 12.5,
+            set: Set::Dots,
+            size: 2,
+            mode: Mode::Selective,
+            contrast: 1.25,
+            fps: 10,
+            focus: (0.25, 1.0),
+            spots: vec![
+                Spot::default(),
+                Spot {
+                    all: true,
+                    area: Some([0.1, 0.2, 0.3, 0.4]),
+                    ..Default::default()
+                },
+            ],
+        };
+        let s = Settings {
+            dim: 40,
+            theme: 2,
+            same: false,
+            walls: vec![Wall::default(), wall],
+            shown: vec![Made {
+                from: "1 2 --mono C:\\a b.png".into(),
+                file: "C:\\x y\\1.lpw".into(),
+            }],
+            shown_dim: 30,
+        };
+        assert_eq!(Settings::read(&s.write()), s);
+    }
+
+    #[test]
+    fn nonsense_in_the_file_does_no_harm() {
+        let s = Settings::read(
+            "dim 900\npath x\nfile y\nscreen\nsize 7\nfocus 2 2\nzone\nzone 12 1 1 1\nset 9\n\nfps x\ncontrast NaN",
+        );
+        let plain = Settings {
+            walls: vec![Wall::default()],
+            ..Default::default()
+        };
+        assert_eq!(s, plain);
+        assert_eq!(Settings::read("\u{0}\u{1}"), Settings::default());
+    }
+
+    #[test]
+    fn zones_stay_on_their_motif() {
+        let mut w = Wall {
+            shape: 16.0 / 9.0,
+            spots: vec![Spot {
+                area: Some([0.4, 0.25, 0.2, 0.5]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+        // The whole picture is visible: the same shares.
+        assert!(close(w.zones(WIDE)[0].area, [0.4, 0.25, 0.2, 0.5]));
+        // An upright screen shows the middle 24 % of the width: wider than that.
+        let tall = w.zones(TALL)[0].area;
+        assert!(
+            close(
+                [tall[0], tall[1], tall[2], tall[3]],
+                [0.08, 0.25, 0.84, 0.5]
+            ),
+            "{tall:?}"
+        );
+        // The left end is shown: nothing of the zone is visible, nothing is colored.
+        w.focus = (0.0, 0.5);
+        w.mode = Mode::Selective;
+        assert!(w.zones(TALL).is_empty());
+        assert!(w.options(TALL).contains(&"--mono".to_string()));
+    }
+}

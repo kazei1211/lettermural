@@ -77,7 +77,7 @@ pub fn cell_light(light: &[f32], cols: usize, rows: usize) -> Vec<f32> {
     out
 }
 
-pub fn picture(path: &Path, kind: Kind, want: &Want) -> Result<Samples> {
+pub fn picture(path: &Path, kind: Kind, want: &dyn Fn((f64, f64)) -> Want) -> Result<Samples> {
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -103,6 +103,7 @@ pub fn picture(path: &Path, kind: Kind, want: &Want) -> Result<Samples> {
             u16::try_from(&value).ok()
         });
         let turn = Turn::from_exif(turn.unwrap_or(1));
+        let want = want(turn.size((f64::from(w), f64::from(h))));
         // Colors multiplied by opacity: see-through parts become black.
         let pixels = factory.CreateFormatConverter()?;
         pixels.Initialize(
@@ -347,6 +348,14 @@ impl Video {
     }
 
     /// Continues at the last complete frame before `time`.
+    /// Width and height as shown.
+    pub fn size(&self) -> (f64, f64) {
+        let Layout {
+            area, pixel, turn, ..
+        } = self.layout;
+        turn.size((area.2 as f64 * pixel, area.3 as f64))
+    }
+
     pub fn seek(&mut self, time: i64) -> Result<()> {
         (self.shown, self.next, self.ended) = (None, None, false);
         unsafe {

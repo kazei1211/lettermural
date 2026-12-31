@@ -3,7 +3,9 @@
 
 use crate::desktop::{self, Screen};
 use crate::pack::Reader;
+use crate::preview::dimmed;
 use crate::render::{Gpu, Pane};
+use crate::settings::Settings;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -23,7 +25,7 @@ use windows::core::{PCWSTR, w};
 pub const USAGE: &str = "letterpane play FILE.lpw... [--dim PERCENT] [--seconds N] [--ignore-cover]
   One file per screen, the main screen first; the last file fills the other screens.";
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const OWNER: PCWSTR = w!("LetterpaneOwner");
 const PANE: PCWSTR = w!("LetterpanePane");
@@ -79,7 +81,9 @@ unsafe extern "system" fn owner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     match m {
         TRAY => {
             let event = l.0 as u32 & 0xFFFF;
-            if [WM_CONTEXTMENU, NIN_SELECT, NIN_SELECT | 1].contains(&event) {
+            if event == NIN_SELECT || event == NIN_SELECT | 1 {
+                settings();
+            } else if event == WM_CONTEXTMENU {
                 // The anchor of the icon, in two signed halves.
                 menu(h, w.0 as i16 as i32, (w.0 >> 16) as i16 as i32);
             }
@@ -117,6 +121,15 @@ unsafe extern "system" fn owner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     LRESULT(0)
 }
 
+/// Its own program run, so its memory is gone when it is closed.
+fn settings() {
+    if let Ok(program) = std::env::current_exe()
+        && let Err(e) = std::process::Command::new(program).spawn()
+    {
+        say(&format!("settings: {e}"));
+    }
+}
+
 // shortcut: the wallpaper stands still while the menu is open; give the menu its
 // own thread if that ever bothers someone.
 fn menu(owner: HWND, x: i32, y: i32) {
@@ -125,6 +138,7 @@ fn menu(owner: HWND, x: i32, y: i32) {
         let paused = HAND.load(Relaxed);
         let mark = if paused { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | mark, 1, w!("&Pause"));
+        let _ = AppendMenuW(menu, MF_STRING, 3, w!("&Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 2, w!("&Quit"));
         // Without these two the menu stays open after a click elsewhere.
@@ -136,36 +150,27 @@ fn menu(owner: HWND, x: i32, y: i32) {
         match choice.0 {
             1 => HAND.store(!paused, Relaxed),
             2 => QUIT.store(true, Relaxed),
+            3 => settings(),
             _ => {}
         }
     }
 }
 
-/// A white L and a red block on black, until the real icon exists.
+/// The icon for the tray, in the size Windows wants there.
 fn picture() -> windows::core::Result<HICON> {
-    const ROWS: [&[u8; 8]; 8] = [
-        b"........",
-        b".##.....",
-        b".##.....",
-        b".##.....",
-        b".##..oo.",
-        b".##..oo.",
-        b".####oo.",
-        b"........",
-    ];
     unsafe {
-        let side = GetSystemMetrics(SM_CXSMICON).clamp(8, 256) as usize;
-        let mut colors = Vec::with_capacity(side * side * 4);
-        for i in 0..side * side {
-            colors.extend(match ROWS[i / side * 8 / side][i % side * 8 / side] {
-                b'#' => [0xEA, 0xEE, 0xF0, 0xFF],
-                b'o' => [0x4F, 0x38, 0xF0, 0xFF],
-                _ => [0x0B, 0x0B, 0x0B, 0xFF],
-            });
-        }
-        let mask = vec![0u8; side.div_ceil(16) * 2 * side];
-        let (s, bits) = (side as i32, colors.as_ptr());
-        CreateIcon(None, s, s, 1, 32, mask.as_ptr(), bits)
+        let program = GetModuleHandleW(None)?.into();
+        let [w, h] = [SM_CXSMICON, SM_CYSMICON].map(|m| GetSystemMetrics(m));
+        // The program's own icon, number 1 of its resources.
+        let icon = LoadImageW(
+            Some(program),
+            PCWSTR(1 as _),
+            IMAGE_ICON,
+            w,
+            h,
+            LR_DEFAULTCOLOR,
+        )?;
+        Ok(HICON(icon.0))
     }
 }
 
@@ -338,16 +343,31 @@ fn intact(wall: &Wall, screens: &[Screen]) -> bool {
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
-    let o = order(args).ok_or(USAGE)?;
+    play(order(args).ok_or(USAGE)?)
+}
+
+/// `letterpane start`: what the settings window put on the desktop.
+pub fn start() -> Result<()> {
+    let s = Settings::load();
+    if s.shown.is_empty() {
+        return Err("No wallpaper was applied yet.".into());
+    }
+    play(Order {
+        files: s.shown.into_iter().map(|m| m.file).collect(),
+        dim: s.shown_dim,
+        seconds: None,
+        ignore_cover: false,
+    })
+}
+
+fn play(o: Order) -> Result<()> {
     let start = Instant::now();
     let mut films = Vec::new();
     for path in &o.files {
         let name = path.display();
         let mut reader = Reader::open(path).map_err(|e| format!("{name}: {e}"))?;
         reader.next().map_err(|e| format!("{name}: {e}"))?;
-        for color in reader.palette.as_flattened_mut() {
-            *color = (u32::from(*color) * (100 - o.dim) / 100) as u8;
-        }
+        reader.palette = dimmed(reader.palette, o.dim);
         films.push(Film {
             still: reader.info.frames == 1,
             due: start,
@@ -373,7 +393,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         // Never shown. Not a message-only window: those get no broadcasts.
         let style = WS_EX_TOOLWINDOW;
-        let title = w!("Letterpane");
+        let title = w!("Letterpane wallpaper");
         let owner = CreateWindowExW(
             style, OWNER, title, WS_POPUP, 0, 0, 0, 0, None, None, None, None,
         )?;

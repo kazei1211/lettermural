@@ -2,9 +2,11 @@
 //! Runs as its own process with fixed limits, because files can be harmful.
 
 use crate::glyphs::Set;
-use crate::letters::{Colors, Look, Painter, Rgb, Zone};
+use crate::letters::{Colors, Look, Painter, Zone};
 use crate::media::{self, Kind, Result, SECOND, Step, Video, Want};
 use crate::pack::{self, Info, Reader, Writer};
+use crate::preview::{self, Drawing};
+use crate::settings::{BACKGROUND, CELLS, MAX_ZONES, TEXT, color};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFStartup};
@@ -21,7 +23,6 @@ pub const USAGE: &str =
   Colors as RRGGBB, shares and tolerance from 0 to 1. Up to 8 --accent, the first one wins.";
 
 const MAX_SECONDS: f64 = 60.0;
-const MAX_ZONES: usize = 8;
 
 #[derive(Clone)]
 struct Order {
@@ -34,13 +35,6 @@ struct Order {
     start: f64,
     seconds: f64,
     fps: u8,
-}
-
-fn color(text: &str) -> Option<Rgb> {
-    let n = u32::from_str_radix(text, 16)
-        .ok()
-        .filter(|_| text.len() == 6 && text.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
 fn zone(text: &str) -> Option<Zone> {
@@ -69,8 +63,8 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             set: Set::Ascii,
             colors: Colors::Mono,
             contrast: 1.0,
-            text: [0xF0, 0xEE, 0xEA],
-            background: [0x0B; 3],
+            text: TEXT,
+            background: BACKGROUND,
         },
         focus: (0.5, 0.5),
         start: 0.0,
@@ -110,9 +104,9 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             "--background" => o.look.background = color(&args.next()?)?,
             "--size" => {
                 o.cell = match args.next()?.as_str() {
-                    "s" => (6, 12),
-                    "m" => (8, 16),
-                    "l" => (12, 24),
+                    "s" => CELLS[0],
+                    "m" => CELLS[1],
+                    "l" => CELLS[2],
                     _ => return None,
                 }
             }
@@ -201,7 +195,7 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
     let painter = |survey: &[_]| Painter::new(o.look.clone(), (cols, rows), o.cell, survey);
 
     if kind != Kind::Mp4 {
-        let samples = media::picture(&o.from, kind, &want)?;
+        let samples = media::picture(&o.from, kind, &|_| want)?;
         let mut painter = painter(std::slice::from_ref(&samples))?;
         let mut writer = Writer::new(to, info, painter.palette())?;
         writer.add(painter.paint(&samples))?;
@@ -272,13 +266,86 @@ fn safely(o: &Order) -> Result<u32> {
     result
 }
 
+/// Windows' own words with a number help nobody.
+fn plain(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if e.is::<windows::core::Error>() {
+        "The file is damaged or of a kind Windows cannot read.".into()
+    } else {
+        e
+    }
+}
+
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let order = order(args).ok_or(USAGE)?;
     limit()?;
     prepare()?;
-    let frames = safely(&order)?;
+    let frames = safely(&order).map_err(plain)?;
     println!("done, {frames} frames");
     Ok(())
+}
+
+/// `letterpane look FROM START`: a small copy of the file for the preview, sent
+/// to the settings window. Of a video some pictures of the part that will play.
+pub fn look(args: impl Iterator<Item = String>) -> Result<()> {
+    look_at(args).map_err(plain)
+}
+
+fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let usage = "letterpane look FROM START";
+    let from = PathBuf::from(args.next().ok_or(usage)?);
+    let start: f64 = args.next().ok_or(usage)?.parse()?;
+    limit()?;
+    prepare()?;
+    let whole = |size: (f64, f64), most: usize| {
+        let (w, h) = preview::small(size, most);
+        Want {
+            cols: w / 2,
+            rows: h / 4,
+            shape: size.0 / size.1,
+            focus: (0.5, 0.5),
+        }
+    };
+    let kind = media::kind(&from)?;
+    let mut size = (0, 0);
+    let mut length = 0.0;
+    let mut frames = Vec::new();
+    if kind == Kind::Mp4 {
+        let mut read = |card: bool| -> Result<()> {
+            const LOOKS: i64 = 6;
+            frames.clear();
+            let mut video = Video::open(&from, card)?;
+            length = video.length as f64 / SECOND as f64;
+            let want = whole(video.size(), preview::MOST * 3 / 4);
+            size = (want.cols * 2, want.rows * 4);
+            // The end itself shows nothing.
+            let start =
+                ((start * SECOND as f64) as i64).clamp(0, (video.length - SECOND / 10).max(0));
+            let part = (video.length - start).min((MAX_SECONDS * SECOND as f64) as i64);
+            for i in 0..LOOKS {
+                video.seek(start + part * i / LOOKS)?;
+                // The first one is shown, so it is exact; for the others the
+                // nearest key frame will do.
+                if video.step(if i == 0 { start } else { 0 })? == Step::New {
+                    frames.push(video.samples(&want)?);
+                }
+            }
+            Ok(())
+        };
+        read(true).or_else(|_| read(false))?;
+        if frames.is_empty() {
+            return Err("The video contains no pictures.".into());
+        }
+    } else {
+        let want = std::cell::Cell::new((0, 0));
+        frames.push(media::picture(&from, kind, &|s| {
+            let w = whole(s, preview::MOST);
+            want.set((w.cols * 2, w.rows * 4));
+            w
+        })?);
+        size = want.get();
+    }
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    Ok(preview::send(&mut out, length, size, &frames)?)
 }
 
 /// `letterpane frame FILE NUMBER PICTURE.bmp`: shows one frame as it will look.
@@ -323,16 +390,18 @@ pub fn frame(mut args: impl Iterator<Item = String>) -> Result<()> {
     ] {
         out.write_all(&(n as u32).to_le_bytes())?;
     }
+    let drawing = Drawing {
+        cell: (cw, ch),
+        cols,
+        set,
+        ink: &ink,
+        cells,
+        palette: &palette,
+    };
+    let mut line = Vec::new();
     for y in 0..h {
-        for x in 0..w {
-            let [letter, color] = cells[y / ch * cols + x / cw];
-            let at = y % ch * cw * set.count() + usize::from(letter) * cw + x % cw;
-            let share = u32::from(ink[at]);
-            let (back, front) = (palette[0], palette[usize::from(color)]);
-            let mix =
-                |i: usize| (u32::from(back[i]) * (255 - share) + u32::from(front[i]) * share) / 255;
-            out.write_all(&[mix(0) as u8, mix(1) as u8, mix(2) as u8, 255])?;
-        }
+        drawing.line(y, &mut line);
+        out.write_all(&line)?;
     }
     Ok(out.flush()?)
 }

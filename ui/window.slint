@@ -1,0 +1,409 @@
+import { ScrollView } from "std-widgets.slint";
+import { Ink, Seen, Words, Stamp, Key-button, Label, Choice, Slide, Check, Colors-row } from "parts.slint";
+
+export struct Frame { x: float, y: float, w: float, h: float }
+
+export { Ink }
+
+export component Main inherits Window {
+    title: "Letterpane";
+    icon: @image-url("icon.png");
+    background: Ink.bg;
+    default-font-family: "Consolas";
+    default-font-size: 14px;
+    min-width: 760px;
+    min-height: 520px;
+    preferred-width: 1180px;
+    preferred-height: 800px;
+
+    in property <[string]> screens;
+    in property <int> screen;
+    in property <bool> same;
+    callback go-screen(int);
+    callback set-same();
+
+    in property <bool> loaded;
+    in property <bool> loading;
+    in property <bool> dropping;
+    in property <string> file;
+    in property <image> picture;
+    in property <length> picture-w;
+    in property <length> picture-h;
+    callback open();
+    callback resized();
+    out property <length> space-w: stage.width;
+    out property <length> space-h: stage.height;
+
+    in property <int> letters;
+    in property <int> size;
+    in property <int> mode;
+    in property <float> contrast;
+    in property <float> dim;
+    in property <bool> video;
+    in property <int> speed;
+    in property <float> begin;
+    in property <float> start-most;
+    in property <string> start-text;
+    callback set-letters(int);
+    callback set-size(int);
+    callback set-mode(int);
+    callback set-contrast(float);
+    callback set-dim(float);
+    callback set-speed(int);
+    callback set-start(float);
+    callback start-done();
+
+    // 0 moves the picture, 1 picks a color, 2 draws a zone.
+    in property <int> tool;
+    callback set-tool(int);
+    callback pointer(int, float, float); // 0 down, 1 moved, 2 up
+    callback arrow(int, int, bool);
+
+    in property <color> pick;
+    in property <string> pick-hex;
+    in property <color> accent;
+    in property <string> accent-hex;
+    in property <float> tolerance;
+    in property <bool> all;
+    in property <[color]> accents;
+    in property <[string]> accent-names;
+    in property <[Frame]> zones;
+    in property <int> zone;
+    callback set-pick(string) -> bool;
+    callback set-accent(color);
+    callback type-accent(string) -> bool;
+    callback set-tolerance(float);
+    callback set-all();
+    callback go-zone(int);
+    callback add-zone();
+    callback remove-zone();
+    callback move-zone(int);
+
+    in property <[color]> themes;
+    in property <[string]> theme-names;
+    in property <color> theme;
+    in property <bool> autostart;
+    callback set-theme(color);
+    callback set-autostart();
+
+    in property <string> status;
+    in property <bool> trouble;
+    in property <bool> busy;
+    in property <float> progress;
+    in property <bool> can-undo;
+    callback apply();
+    callback cancel();
+    callback undo();
+
+    property <bool> more;
+    property <int> seen: Seen.count;
+    changed seen => {
+        // Bring the focused control into view.
+        if (Seen.y < column.absolute-position.y + 8px) {
+            column.content-y = min(0px, column.content-y + column.absolute-position.y + 8px - Seen.y);
+        } else if (Seen.y + Seen.h > column.absolute-position.y + column.height - 8px && Seen.y < column.absolute-position.y + column.content-height) {
+            column.content-y = max(column.height - column.content-height, column.content-y - (Seen.y + Seen.h - column.absolute-position.y - column.height + 8px));
+        }
+    }
+
+    shortcuts := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && event.text == "o") { root.open(); return accept; }
+            if (event.modifiers.control && event.text == "z") { root.undo(); return accept; }
+            if (event.text == Key.Escape) { root.set-tool(0); return accept; }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                height: 72px;
+                padding-left: 32px;
+                padding-right: 32px;
+                spacing: 24px;
+                Words { text: "LETTERPANE"; color: Ink.accent; font-size: 20px; font-weight: 700; accessible-role: text; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.screens.length > 1: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Choice {
+                        horizontal-stretch: 0;
+                        name: "Screen";
+                        texts: root.screens;
+                        current: root.screen;
+                        chosen(i) => { root.go-screen(i); }
+                    }
+                }
+                if root.screens.length > 1: VerticalLayout {
+                    alignment: center;
+                    Check { text: "Same on all screens"; on: root.same; toggled => { root.set-same(); } }
+                }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                padding-left: 32px;
+                spacing: 32px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 12px;
+                    stage := Rectangle {
+                        vertical-stretch: 1;
+                        horizontal-stretch: 1;
+                        min-width: 300px;
+                        min-height: 200px;
+                        changed width => { root.resized(); }
+                        changed height => { root.resized(); }
+                        if !root.loaded || root.dropping: Rectangle {
+                            border-width: root.dropping ? 2px : 1px;
+                            border-color: root.dropping ? Ink.text : Ink.divider;
+                            background: Ink.bg;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 16px;
+                                padding: 24px;
+                                Words {
+                                    text: root.dropping ? "Release to open the file" : root.loading ? "Reading the file…" : "Drop a picture or video here";
+                                    font-size: 20px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                Words { text: "JPG, PNG or MP4 (H.264). It stays where it is."; color: Ink.muted; horizontal-alignment: center; wrap: word-wrap; }
+                                if !root.dropping: HorizontalLayout {
+                                    alignment: center;
+                                    Key-button { text: "Choose file…"; enabled: !root.loading; clicked => { root.open(); } }
+                                }
+                            }
+                        }
+                        if root.loaded && !root.dropping: view := Rectangle {
+                            width: root.picture-w;
+                            height: root.picture-h;
+                            accessible-role: image;
+                            accessible-label: "Preview of the wallpaper. Arrow keys " + (root.tool == 2 ? "move the zone, with Shift they change its size, Enter ends." : "choose the visible part.");
+                            hands := FocusScope {
+                                key-pressed(event) => {
+                                    if (event.text == Key.LeftArrow) { root.arrow(-1, 0, event.modifiers.shift); return accept; }
+                                    if (event.text == Key.RightArrow) { root.arrow(1, 0, event.modifiers.shift); return accept; }
+                                    if (event.text == Key.UpArrow) { root.arrow(0, -1, event.modifiers.shift); return accept; }
+                                    if (event.text == Key.DownArrow) { root.arrow(0, 1, event.modifiers.shift); return accept; }
+                                    if (event.text == Key.Return) { root.set-tool(0); return accept; }
+                                    reject
+                                }
+                            }
+                            Image { width: 100%; height: 100%; source: root.picture; image-fit: fill; }
+                            // Where the screen ends, also around a dark picture.
+                            Rectangle { border-width: 1px; border-color: Ink.divider; }
+                            if root.mode == 2: Rectangle {
+                                clip: true;
+                                for z[i] in root.zones: Rectangle {
+                                    x: z.x * parent.width;
+                                    y: z.y * parent.height;
+                                    width: z.w * parent.width;
+                                    height: z.h * parent.height;
+                                    border-width: i == root.zone ? 2px : 1px;
+                                    border-color: i == root.zone ? Ink.accent : Ink.text;
+                                    Rectangle {
+                                        // Visible also when the corner is not.
+                                        x: max(0px, -parent.x);
+                                        y: max(0px, -parent.y);
+                                        width: 22px;
+                                        height: 20px;
+                                        background: i == root.zone ? Ink.accent : Ink.text;
+                                        Text { text: i + 1; color: Ink.bg; font-size: 13px; font-weight: 700; }
+                                    }
+                                }
+                            }
+                            touch := TouchArea {
+                                mouse-cursor: root.tool == 0 ? move : crosshair;
+                                pointer-event(e) => {
+                                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                        hands.focus();
+                                        root.pointer(0, self.mouse-x / self.width, self.mouse-y / self.height);
+                                    }
+                                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                                        root.pointer(2, self.mouse-x / self.width, self.mouse-y / self.height);
+                                    }
+                                }
+                                moved => { root.pointer(1, self.mouse-x / self.width, self.mouse-y / self.height); }
+                            }
+                            if hands.has-focus: Rectangle {
+                                x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+                                border-width: 2px; border-color: Ink.text;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 20px;
+                        spacing: 8px;
+                        // An empty row would limit the width of the window.
+                        if !root.loaded: Rectangle { }
+                        if root.loaded: Words { text: "►"; color: Ink.accent; font-size: 13px; }
+                        if root.loaded: Words {
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            text: root.loading ? "Reading the file…" : root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : "Drag to choose the visible part.";
+                        }
+                    }
+                }
+                Rectangle {
+                width: 372px;
+                // The bar of the library is hardly visible on this black.
+                if column.content-height > column.height: Rectangle {
+                    x: parent.width - 8px;
+                    y: -column.content-y / column.content-height * parent.height;
+                    width: 4px;
+                    height: column.height / column.content-height * parent.height;
+                    background: Ink.edge;
+                }
+                column := ScrollView {
+                    width: 372px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.width;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 6px;
+                        padding-top: 6px;
+                        padding-right: 32px;
+                        padding-bottom: 12px;
+                        spacing: 24px;
+                        if root.loaded: HorizontalLayout {
+                            spacing: 12px;
+                            Words { text: root.file; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
+                            Key-button { text: "Choose file…"; clicked => { root.open(); } }
+                        }
+                        if root.loaded && root.start-most > 0: VerticalLayout {
+                            Label { text: "Start of the 60 seconds"; Words { text: root.start-text; color: Ink.muted; } }
+                            Slide {
+                                name: "Start of the 60 seconds";
+                                high: root.start-most; value: root.begin;
+                                moved(v) => { root.set-start(v); }
+                                done => { root.start-done(); }
+                            }
+                        }
+                        if root.loaded: VerticalLayout {
+                            Label { text: "Characters"; }
+                            Choice { name: "Characters"; texts: ["ASCII", "Blocks", "Dots"]; current: root.letters; chosen(i) => { root.set-letters(i); } }
+                        }
+                        if root.loaded: VerticalLayout {
+                            Label { text: "Letter size"; }
+                            Choice { name: "Letter size"; texts: ["Small", "Medium", "Large"]; current: root.size; chosen(i) => { root.set-size(i); } }
+                        }
+                        if root.loaded: VerticalLayout {
+                            Label { text: "Colors"; more: "Plain is white on black. Original keeps the colors of the picture. Selective keeps everything plain except one color, which becomes the color you choose; light and shadow stay."; }
+                            Choice { name: "Colors"; texts: ["Plain", "Original", "Selective"]; current: root.mode; chosen(i) => { root.set-mode(i); } }
+                        }
+                        if root.loaded && root.mode == 2: VerticalLayout {
+                            spacing: 12px;
+                            if root.zones.length > 0: HorizontalLayout {
+                                spacing: 6px;
+                                Words { text: "Zone"; font-weight: 700; }
+                                Rectangle { horizontal-stretch: 1; }
+                                for z[i] in root.zones: Key-button {
+                                    text: i + 1; name: "Zone " + (i + 1); on: i == root.zone;
+                                    width: 28px;
+                                    clicked => { root.go-zone(i); }
+                                }
+                            }
+                            if !root.all: VerticalLayout {
+                                Label { text: "Color to replace"; }
+                                Colors-row {
+                                    name: "Color to replace"; value: root.pick; hex: root.pick-hex;
+                                    typed(t) => { root.set-pick(t) }
+                                    Key-button { text: "Pick color"; on: root.tool == 1; clicked => { root.set-tool(root.tool == 1 ? 0 : 1); } }
+                                }
+                            }
+                            if !root.all: VerticalLayout {
+                                Label { text: "Tolerance"; more: "How much similar color is replaced too. Low takes only this color, high also takes its neighbors."; Words { text: round(root.tolerance) + " %"; color: Ink.muted; } }
+                                Slide { name: "Tolerance"; low: 1; value: root.tolerance; moved(v) => { root.set-tolerance(v); } }
+                            }
+                            Check { text: "Color everything"; on: root.all; toggled => { root.set-all(); } }
+                            VerticalLayout {
+                                Label { text: "New color"; }
+                                Colors-row {
+                                    name: "New color"; ready: root.accents; names: root.accent-names; value: root.accent; hex: root.accent-hex;
+                                    chosen(c) => { root.set-accent(c); }
+                                    typed(t) => { root.type-accent(t) }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                Label { text: "Zones"; more: "Colors only a part of the picture. Up to 8 zones, each with its own colors and tolerance. Where zones overlap, the lower number wins. Everything outside stays plain."; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Key-button { text: root.zones.length == 0 ? "Limit to a zone" : "Add"; name: root.zones.length == 0 ? "Limit to a zone" : "Add zone"; enabled: root.zones.length < 8; clicked => { root.add-zone(); } }
+                                    if root.zones.length > 0: Key-button { text: "Draw"; name: "Draw zone again"; on: root.tool == 2; clicked => { root.set-tool(root.tool == 2 ? 0 : 2); } }
+                                    if root.zones.length > 0: Key-button { text: "Remove"; name: "Remove zone"; clicked => { root.remove-zone(); } }
+                                }
+                                if root.zones.length > 1: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Key-button { text: "Move up"; name: "Move zone up"; enabled: root.zone > 0; clicked => { root.move-zone(-1); } }
+                                    Key-button { text: "Move down"; name: "Move zone down"; enabled: root.zone < root.zones.length - 1; clicked => { root.move-zone(1); } }
+                                }
+                            }
+                        }
+                        if root.loaded: VerticalLayout {
+                            Label { text: "Contrast"; Words { text: round(root.contrast) + " %"; color: Ink.muted; } }
+                            Slide { name: "Contrast"; low: 50; high: 250; step: 5; value: root.contrast; moved(v) => { root.set-contrast(v); } }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Key-button { text: root.more ? "Fewer settings" : "More settings"; clicked => { root.more = !root.more; } }
+                        }
+                        if root.more && root.loaded: VerticalLayout {
+                            Label { text: "Dimming"; more: "Darkens the wallpaper so that the desktop icons stay readable. Applies to all screens."; Words { text: round(root.dim) + " %"; color: Ink.muted; } }
+                            Slide { name: "Dimming"; high: 90; step: 5; value: root.dim; moved(v) => { root.set-dim(v); } }
+                        }
+                        if root.more && root.loaded && root.video: VerticalLayout {
+                            Label { text: "Pictures per second"; }
+                            Choice { name: "Pictures per second"; texts: ["15", "10, saves power"]; current: root.speed; chosen(i) => { root.set-speed(i); } }
+                        }
+                        if root.more: VerticalLayout {
+                            Label { text: "Color of this window"; }
+                            Colors-row { name: "Color of this window"; ready: root.themes; names: root.theme-names; value: root.theme; free: false; chosen(c) => { root.set-theme(c); } }
+                        }
+                        if root.more: Check { text: "Start with Windows"; on: root.autostart; toggled => { root.set-autostart(); } }
+                    }
+                }
+                }
+            }
+            Rectangle { height: 1px; background: Ink.divider; }
+            HorizontalLayout {
+                height: 76px;
+                padding-left: 32px;
+                padding-right: 32px;
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 8px;
+                    Words {
+                        text: root.status;
+                        color: root.trouble ? Ink.danger : root.busy ? Ink.text : Ink.muted;
+                        wrap: word-wrap;
+                        max-lines: 3;
+                        overflow: elide;
+                        accessible-role: text;
+                    }
+                    if root.busy: Rectangle {
+                        height: 6px;
+                        background: Ink.hover;
+                        accessible-role: progress-indicator;
+                        accessible-label: "Converting";
+                        accessible-value: round(root.progress * 100);
+                        accessible-value-maximum: 100;
+                        Rectangle { x: 0px; width: parent.width * root.progress; background: Ink.text; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Key-button { text: "Undo"; enabled: root.can-undo; clicked => { root.undo(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    if root.busy: Key-button { text: "Cancel"; height: 44px; min-width: 116px; clicked => { root.cancel(); } }
+                    if !root.busy: Stamp { text: "Apply"; min-width: 116px; enabled: root.loaded && !root.loading; clicked => { root.apply(); } }
+                }
+            }
+        }
+    }
+}

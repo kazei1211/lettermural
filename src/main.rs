@@ -1,6 +1,8 @@
 //! Turns pictures and videos into character wallpapers and plays them behind
-//! the desktop icons.
+//! the desktop icons. Without a command: the settings window.
+#![windows_subsystem = "windows"]
 
+mod autostart;
 mod convert;
 mod desktop;
 mod glyphs;
@@ -8,21 +10,44 @@ mod letters;
 mod media;
 mod pack;
 mod play;
+mod preview;
 mod render;
 mod scene;
+mod settings;
 mod shrink;
+mod window;
+
+use windows::Win32::System::Console::*;
+
+/// Shows the output in the console the program was started from. A program
+/// with windows gets none by itself; output sent to a file or program stays.
+fn console() {
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| !h.is_invalid()) {
+            return;
+        }
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let result = match args.next().as_deref() {
+    let command = args.next();
+    if command.is_some() {
+        console();
+    }
+    let result = match command.as_deref() {
+        None => window::run(),
         Some("play") => play::run(args),
+        Some("start") => play::start(),
+        Some("look") => convert::look(args),
         Some("convert") => convert::run(args),
         Some("frame") => convert::frame(args),
         Some("sample") => scene::run(args),
         Some("screens") => desktop::print_screens(),
         _ => {
             eprintln!(
-                "{}\n{}\nletterpane screens\n{}",
+                "letterpane\n{}\n{}\nletterpane screens\n{}",
                 play::USAGE,
                 convert::USAGE,
                 scene::USAGE
