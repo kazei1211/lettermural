@@ -11,7 +11,7 @@ use crate::settings::{
     Settings, Spot, Wall,
 };
 use crate::shrink::Crop;
-use crate::tiles::{self, Opening};
+use crate::tiles::{self, Opening, Place};
 use crate::{autostart, desktop};
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{Key as Pressed, NamedKey};
@@ -388,6 +388,15 @@ impl Wait {
     }
 }
 
+/// The place of the logo at the top of the window, in real pixels.
+fn logo_spot(scale: f32) -> Place {
+    Place {
+        x: (32.0 * scale).round(),
+        y: (18.0 * scale).round(),
+        cell: (2.0 * scale).round(),
+    }
+}
+
 /// The opening while it plays.
 struct Curtain {
     brief: bool,
@@ -414,6 +423,8 @@ struct App {
     overview: bool,
     boards: Rc<VecModel<Board>>,
     paper: Paper,
+    /// The scaling the logo is drawn for.
+    logo_scale: f32,
     now: usize,
     zone: usize,
     tool: i32,
@@ -728,6 +739,26 @@ impl App {
         });
     }
 
+    /// Whole pixels at every scaling, and the opening ends on the same ones.
+    fn show_logo(&mut self, ui: &Main) {
+        let scale = ui.window().scale_factor();
+        self.logo_scale = scale;
+        let spot = logo_spot(scale);
+        ui.set_logo(tiles::logo(spot.cell as i32, &self.paper));
+        ui.set_logo_x(spot.x / scale);
+        ui.set_logo_y(spot.y / scale);
+        ui.set_logo_cell(spot.cell / scale);
+    }
+
+    /// The scaling is known only once the window is on a screen, and may change.
+    fn fit_logo(&mut self) {
+        if let Some(ui) = self.ui.upgrade()
+            && ui.window().scale_factor() != self.logo_scale
+        {
+            self.show_logo(&ui);
+        }
+    }
+
     fn configure(&mut self, f: impl FnOnce(&mut settings::Config)) {
         f(&mut self.s.config);
         self.dress();
@@ -933,6 +964,7 @@ impl App {
     fn show(&mut self) {
         self.play();
         let Some(ui) = self.ui.upgrade() else { return };
+        self.show_logo(&ui);
         let (source, wall) = (self.source(), self.wall());
         let selective = wall.mode == Mode::Selective;
         ui.set_screen(if self.overview {
@@ -1212,8 +1244,11 @@ impl App {
         };
         let size = ui.window().size();
         let size = (size.width as i32, size.height as i32);
-        if curtain.opening.as_ref().is_none_or(|o| o.size != size) {
-            curtain.opening = Opening::new(size, ui.window().scale_factor()).ok();
+        let scale = ui.window().scale_factor();
+        let home = logo_spot(scale);
+        let fits = |o: &Opening| o.size == size && o.home == home;
+        if !curtain.opening.as_ref().is_some_and(fits) {
+            curtain.opening = Opening::new(size, scale, home).ok();
         }
         match &mut curtain.opening {
             Some(opening) if t < end => {
@@ -1881,6 +1916,7 @@ pub fn run() -> Result<()> {
         overview: false,
         boards,
         paper: colors::paper(0, false),
+        logo_scale: 0.0,
         now: 0,
         zone: 0,
         tool: 0,
@@ -1938,6 +1974,7 @@ fn connect(ui: &Main) {
         // opening does nothing else, as nobody could see what is below it.
         let mut lifted = false;
         match event {
+            WindowEvent::RedrawRequested => with(App::fit_logo),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 ..

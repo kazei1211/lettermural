@@ -68,6 +68,10 @@ try {
     $at = [int]($b[0] + 20), [int]($b[1] + 15); [Win]::Drag($o.Window, $at[0], $at[1], $at[0], $at[1]); [Win]::Leave($o.Window); $click = Wait-Look $o $end
     Check 'a click ends the opening and presses nothing' ($click -ge 0 -and $click -lt 400 -and -not (Get-Part $o 'Check for updates' -Maybe)) "$click ms"
     $null = Close-Window $o; $end.Dispose()
+    # The top row of the logo at 125 %: squares of 3 pixels, 3 apart, not stretched.
+    New-Home 'logo' ''; $env:SLINT_SCALE_FACTOR = 1.25; $o = Open-Window; Remove-Item Env:SLINT_SCALE_FACTOR; Start-Sleep -Milliseconds 1200
+    $shot = [Win]::Shot($o.Window); $row = -join (39..52 | ForEach-Object { if ($shot.GetPixel($_, 24).R -gt 128) { '#' } else { '.' } }); $shot.Dispose(); $null = Close-Window $o
+    Check 'logo in whole pixels at 125 %' ($row -eq '.###...###....') $row
 
     New-Home 'edit' $file
     $o = Open-Window

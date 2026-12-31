@@ -48,6 +48,11 @@ export component Main inherits Window {
     // Something below it is seen; until then only the opening is drawn.
     in property <bool> opens: true;
     in property <image> curtain;
+    // The logo beside the name: 10 x 14 cells. The opening brings it.
+    in property <image> logo;
+    in property <length> logo-x: 32px;
+    in property <length> logo-y: 18px;
+    in property <length> logo-cell: 2px;
     // The block of tiles while something takes time; percent -1: not known.
     in property <bool> waiting;
     // The block opens and shows what is below it.
@@ -177,6 +182,10 @@ export component Main inherits Window {
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 24px;
+                Rectangle {
+                    width: root.logo-x - 32px + root.logo-cell * 10 - 12px;
+                    Image { visible: !root.covered; x: root.logo-x - 32px; y: root.logo-y; width: root.logo-cell * 10; height: root.logo-cell * 14; source: root.logo; image-fit: fill; image-rendering: pixelated; }
+                }
                 Words { text: "LETTERMURAL"; color: Ink.accent; font-size: 20px; font-weight: 700; accessible-role: text; }
                 Rectangle { horizontal-stretch: 1; }
                 if root.screens.length > 2 && !root.page: VerticalLayout {

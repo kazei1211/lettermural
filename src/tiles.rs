@@ -8,10 +8,10 @@ use crate::letters::Rgb;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// Seconds of the full opening and of the short one.
-pub const FULL: f32 = 1.95;
-pub const BRIEF: f32 = 0.45;
+pub const FULL: f32 = 2.0;
+pub const BRIEF: f32 = 0.55;
 /// When the full opening begins to open.
-const HOLE: f32 = 1.58;
+const HOLE: f32 = 1.6;
 /// Seconds in which the block fills up at the end, and then opens.
 pub const FILL: f32 = 0.15;
 pub const LEAVE: f32 = 0.3;
@@ -43,7 +43,6 @@ pub const BLOCK: (i32, i32) = (COLS + 4, ROWS + 2);
 
 /// Size of a tile that is not there yet.
 const DOT: f32 = 0.28;
-const NAME: &str = "LETTERMURAL";
 
 /// A fixed "random" number from 0 to 1 for a place.
 fn hash(a: i32, b: i32) -> f32 {
@@ -591,59 +590,203 @@ pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, k: &Pape
     field.g.image()
 }
 
-/// The opening over the whole window: the tiles leave the window behind.
+/// The logo in cells: the post dissolves toward its top, the foot is in ink.
+const MARK: [&[u8; 4]; 8] = [
+    b"#.#.", b"....", b"#.#.", b"....", b"#.#.", b".#.#", b"#.#.", b".#.#",
+];
+const MARK_SIZE: (i32, i32) = (10, 14);
+const POST: f32 = 4.0;
+const FOOT: f32 = 10.0;
+/// Between two letters of the name, in cells.
+const JOINT: f32 = 0.16;
+/// The name beside the post, as high as the foot. Like COMPLETED, but a quarter
+/// is here a sixth of a cell of the logo.
+const L: Letter = (13, &[(5, 0, 8, 18)]);
+const T: Letter = (13, &[(0, 6, 4, 18), (9, 6, 4, 18)]);
+const R: Letter = (
+    15,
+    &[(5, 5, 5, 4), (5, 14, 5, 10), (13, 0, 2, 2), (13, 10, 2, 3)],
+);
+const NAME: [Letter; 11] = [
+    L,
+    E,
+    T,
+    T,
+    E,
+    R,
+    (18, &[(5, 7, 2, 17), (11, 7, 2, 17), (8, 0, 2, 4)]),
+    (15, &[(5, 0, 5, 18)]),
+    R,
+    (
+        16,
+        &[(5, 6, 6, 4), (5, 15, 6, 9), (0, 0, 3, 3), (13, 0, 3, 3)],
+    ),
+    L,
+];
+
+/// The part of the way from `a` to `b` that is done, from 0 to 1.
+fn part(t: f32, a: f32, b: f32) -> f32 {
+    ((t - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+fn mix(a: f32, b: f32, p: f32) -> f32 {
+    a + (b - a) * p
+}
+
+/// Where the logo stands and how large its cells are, in pixels.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub cell: f32,
+}
+
+impl Place {
+    fn rect(&self, g: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), color: Rgb) {
+        let at = |from: f32, v: f32| (from + v * self.cell).round() as i32;
+        let (left, top) = (at(self.x, x), at(self.y, y));
+        let wide = (at(self.x, x + w) - left).max(1);
+        let high = (at(self.y, y + h) - top).max(1);
+        g.rect(left, top, wide, high, color);
+    }
+
+    /// The loose squares of the post in this row.
+    fn row(&self, g: &mut Canvas, r: i32, color: Rgb) {
+        for (c, cell) in MARK[r as usize].iter().enumerate() {
+            if *cell == b'#' {
+                self.rect(g, (c as f32, r as f32, 1.0, 1.0), color);
+            }
+        }
+    }
+}
+
+/// The logo alone, with cells of this many pixels.
+pub fn logo(cell: i32, k: &Paper) -> Image {
+    let mut g = Canvas::new(MARK_SIZE.0 * cell, MARK_SIZE.1 * cell);
+    let spot = Place {
+        x: 0.0,
+        y: 0.0,
+        cell: cell as f32,
+    };
+    let top = MARK.len() as i32;
+    for r in 0..top {
+        spot.row(&mut g, r, k.tones[0]);
+    }
+    let high = (MARK_SIZE.1 - top) as f32;
+    spot.rect(&mut g, (0.0, top as f32, POST, high), k.tones[0]);
+    let wide = MARK_SIZE.0 as f32 - POST;
+    spot.rect(&mut g, (POST, FOOT, wide, 4.0), k.ink);
+    g.image()
+}
+
+/// The opening over the whole window: the logo comes, shows the name, flies to its
+/// place in the window and the tiles leave the window behind from there.
 pub struct Opening {
     pub size: (i32, i32),
+    pub home: Place,
     tile: i32,
-    small: Font,
-    large: Font,
+    font: Font,
     /// The last two pictures. The older one is no longer shown, and drawing on it
     /// saves asking for new memory 60 times a second.
     last: [SharedPixelBuffer<Rgba8Pixel>; 2],
 }
 
+/// One moment of the logo.
+struct Moment {
+    /// Logo and name before the flight, and now.
+    rest: Place,
+    now: Place,
+    /// Cells of the foot at the end of the movement across.
+    foot: f32,
+    /// The name has drawn together to the foot, or is doing so.
+    back: bool,
+    flies: bool,
+}
+
 impl Opening {
-    pub fn new(size: (i32, i32), scale: f32) -> windows::core::Result<Self> {
+    pub fn new(size: (i32, i32), scale: f32, home: Place) -> windows::core::Result<Self> {
         let tile = (size.0 as f32 / 27.0).clamp(28.0 * scale, 64.0 * scale);
         Ok(Self {
             size,
+            home,
             tile: tile.round() as i32,
-            small: Font::new(tile * 0.6)?,
-            large: Font::new(tile * 1.2)?,
+            font: Font::new(tile * 0.6)?,
             last: [(); 2].map(|()| SharedPixelBuffer::new(size.0 as u32, size.1 as u32)),
         })
     }
 
+    /// The short opening is the end of the full one, with the logo alone.
+    fn time(t: f32, brief: bool) -> f32 {
+        if brief { t + FULL - BRIEF } else { t }
+    }
+
     /// When the hole begins, before that nothing below is seen.
     pub fn opens(t: f32, brief: bool) -> bool {
-        brief || t >= HOLE
+        Self::time(t, brief) >= HOLE
+    }
+
+    fn moment(&self, t: f32, brief: bool) -> Moment {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let (mark, high) = (MARK_SIZE.0 as f32, MARK_SIZE.1 as f32);
+        let name = NAME.iter().map(|l| l.0).sum::<i32>() as f32 / 6.0;
+        let cell = (self.tile as f32 / 2.0)
+            .min(w * 0.86 / (POST + name))
+            .min(h * 0.8 / high);
+        let wide = if brief { mark } else { POST + name };
+        let rest = Place {
+            x: ((w - wide * cell) / 2.0).round(),
+            y: ((h - high * cell) / 2.0).round(),
+            cell,
+        };
+        let go = ease(part(t, 1.53, 1.82), 2.6);
+        let back = if brief {
+            1.0
+        } else {
+            ease(part(t, 1.45, 1.55), 2.2)
+        };
+        Moment {
+            rest,
+            now: Place {
+                x: mix(rest.x, self.home.x, go),
+                y: mix(rest.y, self.home.y, go),
+                cell: mix(cell, self.home.cell, go),
+            },
+            foot: mix(name, mark - POST, back),
+            back: back > 0.0,
+            flies: go > 0.0,
+        }
     }
 
     pub fn draw(&mut self, t: f32, brief: bool, k: &Paper) -> Image {
+        let t = Self::time(t, brief);
         let (w, h) = self.size;
         let s = self.tile;
         self.last.swap(0, 1);
         let pixels = std::mem::replace(&mut self.last[0], SharedPixelBuffer::new(0, 0));
         let mut g = Canvas { w, h, pixels };
         let (cols, rows) = ((w + s - 1) / s, (h + s - 1) / s);
-        // The hole opens in the middle, where the name was.
-        let hole = if brief {
-            Some(t / BRIEF)
-        } else {
-            (t >= HOLE).then(|| (t - HOLE) / (FULL - HOLE))
-        };
-        let far = (cols as f32 / 2.0).hypot(rows as f32 / 2.0) + 4.0;
+        let m = self.moment(t, brief);
+        // The hole opens where the logo has its place.
+        let hole = (t >= HOLE).then(|| ease(part(t, HOLE, FULL), 1.4));
+        let middle = (
+            (self.home.x + 5.0 * self.home.cell) / s as f32,
+            (self.home.y + 7.0 * self.home.cell) / s as f32,
+        );
+        let far = middle
+            .0
+            .max(cols as f32 - middle.0)
+            .hypot(middle.1.max(rows as f32 - middle.1))
+            + 4.0;
         for (y, x) in (0..rows).flat_map(|y| (0..cols).map(move |x| (y, x))) {
-            let from =
-                (x as f32 + 0.5 - cols as f32 / 2.0).hypot(y as f32 + 0.5 - rows as f32 / 2.0);
-            let open = hole.map_or(-1.0, |p| ease(p, 1.4) * far - from - hash(x, y) * 1.4);
+            let from = (x as f32 + 0.5 - middle.0).hypot(y as f32 + 0.5 - middle.1);
+            let open = hole.map_or(-1.0, |p| p * far - from - hash(x, y) * 1.4);
             if open < 0.0 {
                 if brief {
                     g.rect(x * s, y * s, s, s, k.back);
                 } else {
-                    self.field(&mut g, t, (x, y), (cols, rows), k);
+                    self.field(&mut g, t, (x, y), (cols, rows), &m, k);
                 }
-            } else if open < 2.2 {
+            } else if open < 2.2 && t < FULL {
                 let kind = hash(x, y + 90);
                 let gap = (s as f32 * if open < 1.0 { 0.12 } else { 0.03 }).round() as i32;
                 let side = s - 1 - 2 * gap;
@@ -666,20 +809,22 @@ impl Opening {
                 g.fill(x * s, y * s, s, s, Rgba8Pixel::default());
             }
         }
-        if !brief {
-            self.stamp(&mut g, t, k);
+        if t < FULL {
+            self.mark(&mut g, t, brief, &m, k);
         }
         self.last[0] = g.pixels.clone();
         g.image()
     }
 
-    /// Three single tiles, a pause, then a flood of characters.
+    /// Three single tiles, a pause, then a flood of characters. The first tile lies
+    /// where the post will stand.
     fn field(
         &self,
         g: &mut Canvas,
         t: f32,
         (x, y): (i32, i32),
         (cols, rows): (i32, i32),
+        m: &Moment,
         k: &Paper,
     ) {
         let s = self.tile;
@@ -690,23 +835,26 @@ impl Opening {
             g.rect(x * s + s - 1, y * s, 1, s, k.back);
             g.rect(x * s, y * s + s - 1, s - 1, 1, k.back);
         };
-        let part = |n: i32, share: f32| (n as f32 * share) as i32;
-        let (ax, ay) = (part(cols, 0.38), part(rows, 0.42));
-        let single = t < 0.5
-            && ((t >= 0.05 && (x, y) == (ax, ay))
-                || (t >= 0.2 && (x, y) == (ax + 1, ay + 1))
-                || (t >= 0.33 && (x, y) == (part(cols, 0.74), part(rows, 0.2))));
-        let (cw, ch) = self.small.cell;
-        let (lx, ly) = (x * s + (s - cw as i32) / 2, y * s + (s - ch as i32) / 2);
-        if single {
-            tile(k.tones[0]);
-            g.letter(lx, ly, &self.small, b'+', k.back);
-            return;
+        let Place {
+            x: left,
+            y: top,
+            cell,
+        } = m.rest;
+        let (ax, ay) = (
+            ((left + cell) / s as f32) as i32,
+            ((top + 12.0 * cell) / s as f32) as i32,
+        );
+        let away = ((cols as f32 * 0.78) as i32, (rows as f32 * 0.2) as i32);
+        if t <= 0.32 {
+            let on = (t >= 0.04 && (x, y) == (ax, ay))
+                || (t >= 0.14 && (x, y) == (ax + 1, ay - 1))
+                || (t >= 0.24 && (x, y) == away);
+            return tile(if on { k.tones[0] } else { k.back });
         }
-        let far = ((cols - ax) as f32).hypot((rows - ay) as f32) + 2.0;
-        let front = ease((t - 0.45) / 0.5, 1.5) * far;
+        let far = (ax.max(cols - ax) as f32).hypot(ay.max(rows - ay) as f32) + 2.0;
+        let front = ease(part(t, 0.32, 0.72), 1.5) * far;
         let since = front - ((x - ax) as f32).hypot((y - ay) as f32) - hash(x, y) * 1.6;
-        if t < 0.45 || since < 0.0 {
+        if since < 0.0 || self.quiet(t, (x, y), m) {
             return tile(k.back);
         }
         if since < 1.3 && front < far {
@@ -722,56 +870,104 @@ impl Opening {
             _ => k.divider,
         };
         let letter = b" .:-=+*#%@"[(light * 9.9) as usize];
-        g.letter(lx, ly, &self.small, letter, color);
+        let (cw, ch) = self.font.cell;
+        let (lx, ly) = (x * s + (s - cw as i32) / 2, y * s + (s - ch as i32) / 2);
+        g.letter(lx, ly, &self.font, letter, color);
     }
 
-    /// The name: opens, is typed, is deleted, draws together to a block.
-    fn stamp(&self, g: &mut Canvas, t: f32, k: &Paper) {
-        if !(0.95..1.62).contains(&t) {
-            return;
-        }
+    /// No characters here: beside logo and name, until these fly away.
+    fn quiet(&self, t: f32, (x, y): (i32, i32), m: &Moment) -> bool {
+        let Place {
+            x: left,
+            y: top,
+            cell,
+        } = m.rest;
         let s = self.tile as f32;
-        let (cw, ch) = (self.large.cell.0 as i32, self.large.cell.1 as i32);
-        let text = cw * NAME.len() as i32;
-        let go = ease((t - 1.48) / 0.1, 2.2);
-        let up = ((t - 0.95) / 0.08).clamp(0.0, 1.0);
-        let w = ((text as f32 + s * 0.9) * (1.0 - 0.55 * go)).round() as i32;
-        let h = (s * 1.8 * (0.08 + 0.92 * up) * (1.0 + 0.45 * go)).round() as i32;
-        let (x, y) = ((g.w - w) / 2, (g.h - h) / 2);
-        g.rect(x, y, w, h, k.ink);
-        if up < 1.0 {
+        let (x, y) = (x as f32 * s, y as f32 * s);
+        let near = |wide: f32, from: f32| {
+            x + s > left - cell
+                && x < left + (wide + 1.0) * cell
+                && y + s > top + (from - 1.0) * cell
+                && y < top + (MARK_SIZE.1 as f32 + 1.0) * cell
+        };
+        if m.flies {
+            false
+        } else if m.back {
+            near(POST + m.foot, 0.0)
+        } else {
+            (t > 0.7 && near(POST, 0.0)) || (t > 0.8 && near(POST + m.foot, FOOT))
+        }
+    }
+
+    /// The post shoots up through the window, sinks and leaves its loose squares
+    /// behind; the foot shoots across, is the name, and draws together.
+    fn mark(&self, g: &mut Canvas, t: f32, brief: bool, m: &Moment, k: &Paper) {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let Place {
+            x: left,
+            y: top,
+            cell,
+        } = m.rest;
+        let (color, solid) = (k.tones[0], MARK.len() as f32);
+        let up = ease(part(t, 0.62, 0.76), 1.8);
+        let low = part(t, 0.76, 0.96);
+        let (above, below) = (-top / cell - 1.0, (h - top) / cell);
+        if up <= 0.0 {
             return;
         }
-        // Torn edges, and some crumbs beside it.
-        let tear = |n: i32, row: i32| (hash(n, row) * 3.0 * s / 40.0).round() as i32;
-        let step = (self.tile / 6).max(2);
-        for i in 0..(w + step - 1) / step {
-            let (from, wide) = (x + i * step, step.min(w - i * step));
-            let (above, below) = (tear(i, 60), tear(i, 61));
-            g.rect(from, y - above, wide, above, k.ink);
-            g.rect(from, y + h, wide, below, k.ink);
-        }
-        let crumb = (s / 8.0).round() as i32;
-        for i in 0..5 {
-            let off = 1 + (hash(i, 71) * 9.0 * s / 40.0) as i32;
-            let cx = if hash(i, 70) < 0.5 {
-                x - off - crumb
-            } else {
-                x + w + off
-            };
-            let cy = y + (hash(i, 72) * h as f32 * 0.9) as i32;
-            g.rect(cx, cy, crumb, crumb, k.ink);
-        }
-        let typed = if t < 1.4 {
-            (t - 1.02) / 0.015
+        if low <= 0.0 {
+            let (wide, high) = (if t < 0.7 { 1.0 } else { POST }, (h / cell + 2.0) * up);
+            let post = ((POST - wide) / 2.0, below - high, wide, high);
+            m.now.rect(g, post, color);
         } else {
-            NAME.len() as f32 - (t - 1.4) / 0.008
-        };
-        if go == 0.0 {
-            for (i, letter) in NAME.bytes().take(typed.max(0.0) as usize).enumerate() {
-                let left = (g.w - text) / 2 + i as i32 * cw;
-                g.letter(left, (g.h - ch) / 2, &self.large, letter, k.back);
+            let from = mix(above, solid, ease(low, 1.8));
+            let to = mix(below, MARK_SIZE.1 as f32, ease(low / 0.6, 2.2));
+            m.now.rect(g, (0.0, from, POST, to - from), color);
+            for r in above.floor() as i32..MARK.len() as i32 {
+                if r as f32 + 1.0 > from {
+                    break;
+                }
+                if r >= 0 {
+                    m.now.row(g, r, color);
+                } else if low < 1.0 && r % 2 == 0 && (r + 20) as f32 / 20.0 > (low - 0.6) * 2.0 {
+                    // It was longer than the logo; these go from the top.
+                    m.now.rect(g, (0.0, r as f32, 1.0, 1.0), color);
+                    m.now.rect(g, (2.0, r as f32, 1.0, 1.0), color);
+                }
             }
+        }
+        let go = ease(part(t, 0.78, 0.88), 2.2);
+        if go <= 0.0 {
+            return;
+        }
+        let come = ease(part(t, 0.88, 1.0), 2.2);
+        let across = (w - left) / cell - POST;
+        let wide = if t < 0.88 {
+            across * go
+        } else {
+            mix(across, m.foot, come)
+        };
+        let high = if t < 0.84 { 1.0 } else { 4.0 };
+        let foot = (POST, FOOT + (4.0 - high) / 2.0, wide, high);
+        m.now.rect(g, foot, k.ink);
+        if !brief && come >= 1.0 && !m.back {
+            self.name(g, t, m, k);
+        }
+    }
+
+    /// Cuts the openings of the letters into the foot, one after the other.
+    fn name(&self, g: &mut Canvas, t: f32, m: &Moment, k: &Paper) {
+        let mut x = POST;
+        for (i, (wide, holes)) in NAME.iter().enumerate() {
+            if t <= 1.0 + i as f32 * 0.012 {
+                return;
+            }
+            for (left, top, w, h) in *holes {
+                let [left, top, w, h] = [left, top, w, h].map(|v| *v as f32 / 6.0);
+                m.now.rect(g, (x + left, FOOT + top, w, h), k.back);
+            }
+            m.now.rect(g, (x, FOOT, JOINT, 4.0), k.back);
+            x += *wide as f32 / 6.0;
         }
     }
 }
@@ -900,19 +1096,28 @@ mod tests {
         assert!(full(true) == full(false));
     }
 
+    const HOME: Place = Place {
+        x: 32.0,
+        y: 18.0,
+        cell: 2.0,
+    };
+
     #[test]
     fn opening_covers_and_then_leaves_the_window() {
         for size in [(760, 520), (300, 1300), (2500, 400), (1, 1)] {
-            let mut o = Opening::new(size, 1.0).unwrap();
+            let mut o = Opening::new(size, 1.0, HOME).unwrap();
             for (brief, end) in [(false, FULL), (true, BRIEF)] {
-                let first = pixels(&o.draw(0.0, brief, &k()));
-                assert!(first.iter().all(|p| p.a == 255), "{size:?} {brief}");
+                for i in 0..100 {
+                    let t = end * i as f32 / 100.0;
+                    let covers = pixels(&o.draw(t, brief, &k())).iter().all(|p| p.a == 255);
+                    assert!(covers || Opening::opens(t, brief), "{size:?} {brief} {t}");
+                }
                 let last = pixels(&o.draw(end, brief, &k()));
                 assert!(last.iter().all(|p| p.a == 0), "{size:?} {brief}");
-                for i in [5, 12, 17, 19] {
+                for i in [5, 9, 12, 17, 19] {
                     // Nothing is left of the pictures drawn there before.
                     let t = end * i as f32 / 20.0;
-                    let new = Opening::new(size, 1.0).unwrap().draw(t, brief, &k());
+                    let new = Opening::new(size, 1.0, HOME).unwrap().draw(t, brief, &k());
                     assert!(
                         pixels(&o.draw(t, brief, &k())) == pixels(&new),
                         "{size:?} {t}"
@@ -920,5 +1125,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn logo_lands_exactly_on_the_one_of_the_window() {
+        for cell in [2, 3, 5] {
+            let home = Place {
+                cell: cell as f32,
+                ..HOME
+            };
+            let still = pixels(&logo(cell, &k()));
+            for (brief, end) in [(false, FULL), (true, BRIEF)] {
+                let mut o = Opening::new((1180, 800), 1.0, home).unwrap();
+                let px = pixels(&o.draw(end - 0.02, brief, &k()));
+                for (i, p) in still.iter().enumerate() {
+                    let (x, y) = (i % (10 * cell as usize), i / (10 * cell as usize));
+                    assert_eq!(*p, px[(y + 18) * 1180 + x + 32], "{cell} {brief} {x} {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn foot_becomes_the_name() {
+        // Cells of 24 pixels: a sixth is 4.
+        let mut o = Opening::new((1300, 900), 1.0, HOME).unwrap();
+        let spot = o.moment(1.3, false).rest;
+        let px = pixels(&o.draw(1.3, false, &k()));
+        assert_eq!(spot.cell, 24.0);
+        let mut left = spot.x as i32 + 4 * 24;
+        for (wide, holes) in NAME {
+            for (x, y) in (0..wide).flat_map(|x| (0..24).map(move |y| (x, y))) {
+                let empty = x == 0
+                    || holes
+                        .iter()
+                        .any(|h| (h.0..h.0 + h.2).contains(&x) && (h.1..h.1 + h.3).contains(&y));
+                let row = spot.y as i32 + 10 * 24 + y * 4 + 2;
+                let p = px[(row * 1300 + left + x * 4 + 2) as usize];
+                let color = if empty { k().back } else { k().ink };
+                assert_eq!([p.r, p.g, p.b], color, "{left} {x} {y}");
+            }
+            left += wide * 4;
+        }
+        assert!(left < 1300 - spot.x as i32 + 4);
     }
 }

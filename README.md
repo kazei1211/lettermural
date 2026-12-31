@@ -13,7 +13,7 @@ Start `lettermural` without a command. Drop in a picture or video, adjust it in 
 - Drag the preview to choose the visible part, the wheel zooms. "All" shows all screens as they lie on the desktop.
 - "Settings" has light and dark colors, themes, the start with Windows, the opening, animations, version and the links to GitHub. Lettermural never goes online itself; the links open in your browser.
 - The small "Original" beside the preview shows the same part of the file, for a video the same moment.
-- The first start plays a short opening (2 s), later ones only its end (0.45 s); any key, click or dropped file ends it. Reading, converting and putting it on the desktop share one tile animation with the share done. With Windows' "Animation effects" off, or "Reduced" in Settings, there is no opening and the tiles stand still.
+- The first start plays a short opening (2 s), later ones only its end (0.55 s); any key, click or dropped file ends it. Reading, converting and putting it on the desktop share one tile animation with the share done. With Windows' "Animation effects" off, or "Reduced" in Settings, there is no opening and the tiles stand still.
 
 ## Wallpaper
 `lettermural play FILE.lpw...` plays wallpaper files behind the icons: one file per screen, the main screen first, the last file on all others. `lettermural screens` lists the screens in that order, with the sizes to convert for; other sizes are scaled to fill.
