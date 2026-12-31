@@ -48,7 +48,8 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, PartialEq)]
 struct Order {
-    files: Vec<PathBuf>,
+    /// None for a screen that is off.
+    files: Vec<Option<PathBuf>>,
     dim: u32,
     seconds: Option<u64>,
     ignore_cover: bool,
@@ -67,7 +68,7 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--ignore-cover" => o.ignore_cover = true,
             _ if arg.starts_with("--") => return None,
-            _ => o.files.push(arg.into()),
+            _ => o.files.push(Some(arg.into())),
         }
     }
     (!o.files.is_empty()).then_some(o)
@@ -382,11 +383,19 @@ struct Film {
 
 struct Wall {
     gpu: Gpu,
-    /// With the number of the film it shows.
-    panes: Vec<(Pane, usize)>,
+    /// One per screen, with the number of the film it shows; none where it is off.
+    panes: Vec<Option<(Pane, usize)>>,
 }
 
-fn build(old: Option<Wall>, screens: &[Screen], films: &[Film]) -> Result<Wall> {
+/// Which film a screen shows. One that came later gets the last film there is.
+fn film_of<T>(films: &[Option<T>], screen: usize) -> Option<usize> {
+    match films.get(screen) {
+        Some(film) => film.as_ref().map(|_| screen),
+        None => films.iter().rposition(Option::is_some),
+    }
+}
+
+fn build(old: Option<Wall>, screens: &[Screen], films: &[Option<Film>]) -> Result<Wall> {
     // The card stays, only the windows are new.
     let gpu = match old {
         Some(wall) => wall.gpu,
@@ -398,18 +407,22 @@ fn build(old: Option<Wall>, screens: &[Screen], films: &[Film]) -> Result<Wall> 
     }
     let mut panes = Vec::new();
     for (i, screen) in screens.iter().enumerate() {
-        let film = i.min(films.len() - 1);
-        let r = &films[film].reader;
+        let found = film_of(films, i).and_then(|n| Some((n, films[n].as_ref()?)));
+        let Some((film, Film { reader: r, .. })) = found else {
+            panes.push(None);
+            continue;
+        };
         let mut pane = Pane::new(&gpu, host, screen, &r.info, &r.palette, PANE)?;
         pane.show(&gpu, r.current())?;
-        panes.push((pane, film));
+        panes.push(Some((pane, film)));
     }
     gpu.commit()?;
     Ok(Wall { gpu, panes })
 }
 
 fn intact(wall: &Wall, screens: &[Screen]) -> bool {
-    wall.panes.len() == screens.len() && wall.panes.iter().zip(screens).all(|((p, _), s)| p.fits(s))
+    let fits = |(p, s): (&Option<(Pane, usize)>, _)| p.as_ref().is_none_or(|(p, _)| p.fits(s));
+    wall.panes.len() == screens.len() && wall.panes.iter().zip(screens).all(fits)
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
@@ -419,11 +432,15 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
 /// `lettermural start`: what the settings window put on the desktop.
 pub fn start() -> Result<()> {
     let s = Settings::load();
-    if s.shown.is_empty() {
+    if s.shown.iter().all(|m| m.is_off()) {
         return Err("No wallpaper was applied yet.".into());
     }
     play(Order {
-        files: s.shown.into_iter().map(|m| m.file).collect(),
+        files: s
+            .shown
+            .into_iter()
+            .map(|m| (!m.is_off()).then_some(m.file))
+            .collect(),
         dim: s.shown_dim,
         seconds: None,
         ignore_cover: false,
@@ -455,15 +472,19 @@ fn play(o: Order) -> Result<()> {
     let start = Instant::now();
     let mut films = Vec::new();
     for path in &o.files {
+        let Some(path) = path else {
+            films.push(None);
+            continue;
+        };
         let name = path.display();
         let mut reader = Reader::open(path).map_err(|e| format!("{name}: {e}"))?;
         reader.next().map_err(|e| format!("{name}: {e}"))?;
         reader.palette = dimmed(reader.palette, o.dim);
-        films.push(Film {
+        films.push(Some(Film {
             still: reader.info.frames == 1,
             due: start,
             reader,
-        });
+        }));
     }
     desktop::real_pixels()?;
     // Held until the program ends.
@@ -550,11 +571,12 @@ fn play(o: Order) -> Result<()> {
             if wall.as_ref().is_none_or(|w| w.panes.is_empty()) {
                 match build(wall.take(), &screens, &films) {
                     Ok(new) => {
+                        let on = new.panes.iter().flatten().count();
                         wall = Some(new);
                         built += 1;
                         started = Some(now + STARTED);
                         retry = Duration::from_secs(1);
-                        say(&format!("ready: {} screens", screens.len()));
+                        say(&format!("ready: {on} screens"));
                     }
                     Err(e) => {
                         say(&format!("not ready: {e}"));
@@ -573,7 +595,7 @@ fn play(o: Order) -> Result<()> {
             } else if (changed || settled)
                 && let Some(host) = desktop::host()
             {
-                for (pane, _) in wall.iter().flat_map(|w| &w.panes) {
+                for (pane, _) in wall.iter().flat_map(|w| w.panes.iter().flatten()) {
                     pane.raise(host);
                 }
             }
@@ -583,6 +605,10 @@ fn play(o: Order) -> Result<()> {
             } else {
                 desktop::covered(&screens)
             };
+            // Nothing is drawn where it is off.
+            for (hidden, pane) in covered.iter_mut().zip(wall.iter().flat_map(|w| &w.panes)) {
+                *hidden |= pane.is_none();
+            }
         }
         let Some(w) = &mut wall else { continue };
         if started.take_if(|s| now >= *s).is_some() {
@@ -590,11 +616,14 @@ fn play(o: Order) -> Result<()> {
         }
 
         let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
-        let frozen = w.gpu.software || remote || films.iter().all(|f| f.still);
+        let off = w.panes.iter().all(Option::is_none);
+        let still = films.iter().flatten().all(|f| f.still);
+        let frozen = off || w.gpu.software || remote || still;
         let stop = stopped(busy);
         let all_covered = covered.iter().all(|c| *c);
         let new_state = match stop {
             Some(reason) => reason,
+            None if off => "off on this screen",
             None if frozen => "still picture",
             None if all_covered => "paused, covered",
             None => "playing",
@@ -619,12 +648,14 @@ fn play(o: Order) -> Result<()> {
         }
         let mut lost = None;
         if !frozen && stop.is_none() && !all_covered {
-            for (i, film) in films.iter_mut().enumerate() {
+            let films = films.iter_mut().enumerate();
+            for (i, film) in films.filter_map(|(i, f)| Some((i, f.as_mut()?))) {
                 let seen = |(_, c): &(&mut (Pane, usize), &bool)| !**c;
                 let mut panes = w
                     .panes
                     .iter_mut()
                     .zip(&covered)
+                    .filter_map(|(p, c)| Some((p.as_mut()?, c)))
                     .filter(|((_, f), _)| *f == i);
                 let Some(first) = panes.find(seen) else {
                     continue;
@@ -635,7 +666,8 @@ fn play(o: Order) -> Result<()> {
                 if now >= film.due {
                     film.due = start + next_frame(now - start, film.reader.info.fps);
                     if let Err(e) = film.reader.next() {
-                        say(&format!("{}: {e}", o.files[i].display()));
+                        let name = o.files[i].as_deref().unwrap_or("".as_ref()).display();
+                        say(&format!("{name}: {e}"));
                         film.still = true;
                         continue;
                     }
@@ -703,6 +735,18 @@ mod tests {
         assert_eq!(asked(3500, (b, false), false), (true, false));
         // Now and then even if nothing points to it.
         assert_eq!(asked(13_600, (b, false), true), (true, true));
+    }
+
+    #[test]
+    fn films_of_screens() {
+        let of = |films: &[Option<()>]| [0, 1, 2].map(|screen| film_of(films, screen));
+        let (on, off) = (Some(()), None);
+        assert_eq!(of(&[on]), [Some(0), Some(0), Some(0)]);
+        assert_eq!(of(&[on, on]), [Some(0), Some(1), Some(1)]);
+        // A screen that was plugged in later is on, like the last one that is on.
+        assert_eq!(of(&[on, off]), [Some(0), None, Some(0)]);
+        assert_eq!(of(&[off, on]), [None, Some(1), Some(1)]);
+        assert_eq!(of(&[off]), [None; 3]);
     }
 
     #[test]

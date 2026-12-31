@@ -23,6 +23,7 @@ function Get-Box($o, $like) { $e = $o.Root.FindAll('Descendants', [Windows.Autom
 function Move-In($o, $x, $y, $x2, $y2) { $b = Get-Box $o 'Preview of*'; [Win]::Drag($o.Window, $b[0] + $x * $b[2], $b[1] + $y * $b[3], $b[0] + $x2 * $b[2], $b[1] + $y2 * $b[3]); Start-Sleep -Milliseconds 80 }
 function Get-Value($o, $name) { $r = $null; $null = (Get-Part $o $name).TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$r); $r.Current.Value }
 function Set-Value($o, $name, $value) { $r = $null; $e = Get-Part $o $name; $e.SetFocus(); $null = $e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$r); $r.SetValue($value); Start-Sleep -Milliseconds 80 }
+function Get-On($o, $name) { $r = $null; $null = (Get-Part $o $name).TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$r); "$($r.Current.ToggleState)" }
 function Get-Use($o) { $o.Process.Refresh(); [pscustomobject]@{ Handles = $o.Process.HandleCount; Gdi = [Win]::GetGuiResources($o.Process.Handle, 0); User = [Win]::GetGuiResources($o.Process.Handle, 1); MB = [math]::Round($o.Process.PrivateMemorySize64 / 1MB, 1) } }
 
 # Milliseconds until the finished window is seen, which is `$end`.
@@ -139,6 +140,26 @@ try {
     Check 'light colors, kept for the next time' ($light.R -gt 220 -and $s -contains 'paper 1' -and $s -contains 'theme 2' -and $s -contains 'motion 2' -and $s -contains 'opening 2') $light.Name
     if ($screens -gt 1) { $zoom = @($s -match '^zoom '); Check 'each screen keeps its own zoom' ($zoom[0] -ne $zoom[1]) ($zoom -join ', ') }
 
+    # Screens that are off. Only looked at here, applied further down.
+    if ($screens -gt 1) {
+        New-Home 'off' $file; $o = Open-Window; $null = Wait-Text $o '*Not on your desktop yet*'
+        [Win]::Size($o.Window, 1180, 800); Push-Part $o 'Screen 2'; Push-Part $o 'Use on screen 2'
+        Check 'a screen is switched off' ((Wait-Text $o '*Screen 2 will be off*') -and (Get-On $o 'Use on screen 2') -eq 'Off'); Shoot $o 'off'
+        Push-Part $o 'Undo'; $back = Get-On $o 'Use on screen 2'; Push-Part $o 'Use on screen 2'
+        Push-Part $o 'Blocks'; Push-Part $o 'Reset'; $kept = Get-On $o 'Use on screen 2'
+        Check 'undo switches it on again, reset leaves it' ($back -eq 'On' -and $kept -eq 'Off') "$back, $kept"
+        Push-Part $o 'All'; Start-Sleep -Milliseconds 300; $c = Get-Box $o 'Screen 2  *'; [Win]::Wheel($o.Window, $c[0] + 0.5 * $c[2], $c[1] + 0.5 * $c[3], 1)
+        Check 'all screens show which is off' ((Wait-Text $o '*nothing to move here*') -and (Wait-Text $o '*Screen 2  *Off.') -and (Wait-Text $o '*Zoom 100 %*')); Shoot $o 'all-off'
+        [Win]::Size($o.Window, 860, 520); Start-Sleep -Milliseconds 200; $a = Get-Box $o 'Use on screen 2'; $b = Get-Box $o 'Same on all screens'; Shoot $o 'off-small'
+        Check 'both checks fit in the smallest window' ($a[0] -ge 32 -and $a[0] + $a[2] -le $b[0] -and $b[0] + $b[2] -le 860) "$($a[0]) + $($a[2]), $($b[0]) + $($b[2])"
+        [Win]::Size($o.Window, 1180, 800)
+        foreach ($i in 1..$screens) { if ($i -ne 2) { Push-Part $o "Screen $i"; Push-Part $o "Use on screen $i" } }
+        Push-Part $o 'Apply'
+        Check 'refuses when every screen is off' ((Wait-Text $o '*Every screen is off*') -and [Win]::Owner() -eq 0); Shoot $o 'none'
+        $null = Close-Window $o; $s = Get-Saved
+        Check 'screens stay off for the next time' (@($s -match '^on false$').Count -eq $screens)
+    }
+
     # A zone is still in reach after its color was changed.
     New-Home 'zone' $file; $o = Open-Window; $null = Wait-Text $o '*Not on your desktop yet*'
     [Win]::Size($o.Window, 1180, 1200); Start-Sleep -Milliseconds 300; Push-Part $o 'Selective'
@@ -228,6 +249,13 @@ try {
     $again = Wait-Text $o '*This is on your desktop*' 5000
     $same = @(Get-ChildItem $env:LETTERMURAL_HOME -Filter '*.lpw')
     Check 'dimming needs no new conversion' ($changed -and $again -and (Compare-Object $made.Name $same.Name) -eq $null)
+    if ($screens -gt 1) {
+        Push-Part $o 'Screen 2'; Push-Part $o 'Use on screen 2'; Push-Part $o 'Apply'
+        $done = Wait-Text $o '*Screen 2 is off. You see*' 5000; $left = @(Get-ChildItem $env:LETTERMURAL_HOME -Filter '*.lpw').Count
+        Check 'a screen that is off is taken from the desktop' ($done -and $left -eq $screens - 1 -and [Win]::Panes() -eq $screens - 1) "$left files, $([Win]::Panes()) windows"
+        Push-Part $o 'Use on screen 2'; Push-Part $o 'Apply'
+        Check 'and comes back' ((Wait-Text $o '*This is on your desktop*' 20000) -and [Win]::Panes() -eq $screens) "$([Win]::Panes()) windows"
+    }
     Push-Part $o 'Settings'; Push-Part $o 'Start with Windows'
     $key = 'HKCU:\Software\Lettermural-Test'
     $entry = (Get-ItemProperty $key).Lettermural

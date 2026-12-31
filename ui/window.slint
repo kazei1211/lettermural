@@ -4,7 +4,7 @@ import { Ink, Seen, Words, Stamp, Key-button, Label, Choice, Slide, Check, Color
 export struct Frame { x: float, y: float, w: float, h: float }
 
 // One screen when all are shown.
-export struct Board { x: length, y: length, w: length, h: length, name: string, on: bool, filled: bool, picture: image }
+export struct Board { x: length, y: length, w: length, h: length, name: string, on: bool, off: bool, filled: bool, picture: image }
 
 export { Ink, Seen }
 
@@ -21,8 +21,12 @@ export component Main inherits Window {
 
     in property <[string]> screens;
     in property <int> screen;
+    // The chosen screen, also when all are shown, and whether Lettermural is used there.
+    in property <int> now;
+    in property <bool> used: true;
     in property <bool> same;
     callback go-screen(int);
+    callback set-used();
     callback set-same();
     in property <bool> overview;
     in property <[Board]> boards;
@@ -227,6 +231,11 @@ export component Main inherits Window {
                     overflow: elide;
                     accessible-role: text;
                 }
+                // Also for a single screen that is off, or nobody could switch it on again.
+                if root.screens.length > 2 || !root.used: VerticalLayout {
+                    alignment: center;
+                    Check { text: "Use on screen " + (root.now + 1); on: root.used; toggled => { root.set-used(); } }
+                }
                 if root.screens.length > 2: VerticalLayout {
                     alignment: center;
                     Check { text: "Same on all screens"; on: root.same; toggled => { root.set-same(); } }
@@ -376,7 +385,7 @@ export component Main inherits Window {
                             x: b.x; y: b.y; width: b.w; height: b.h;
                             background: Ink.surface;
                             accessible-role: image;
-                            accessible-label: "Screen " + b.name + ". Arrow keys choose the visible part, plus and minus zoom.";
+                            accessible-label: "Screen " + b.name + (b.off ? ". Off." : ". Arrow keys choose the visible part, plus and minus zoom.");
                             keys := FocusScope {
                                 changed has-focus => { if (self.has-focus) { root.choose-board(i); } }
                                 key-pressed(event) => {
@@ -390,7 +399,7 @@ export component Main inherits Window {
                                 }
                             }
                             if b.filled: Image { width: 100%; height: 100%; source: b.picture; image-fit: fill; }
-                            if !b.filled: Words { text: "No picture yet"; color: Ink.muted; width: parent.width; horizontal-alignment: center; overflow: elide; }
+                            if !b.filled: Words { text: b.off ? "Off" : "No picture yet"; color: Ink.muted; width: parent.width; horizontal-alignment: center; overflow: elide; }
                             Rectangle { border-width: b.on ? 2px : 1px; border-color: b.on ? Ink.accent : Ink.divider; }
                             Rectangle {
                                 x: 0px; y: 0px;
@@ -401,7 +410,7 @@ export component Main inherits Window {
                                 label := Text { text: b.name; color: b.on ? Ink.bg : Ink.text; font-size: 13px; font-weight: 700; }
                             }
                             TouchArea {
-                                mouse-cursor: move;
+                                mouse-cursor: b.off ? default : move;
                                 pointer-event(e) => {
                                     if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                                         keys.focus();
@@ -468,7 +477,7 @@ export component Main inherits Window {
                         if root.loaded && !root.loading: Words {
                             horizontal-stretch: 1;
                             overflow: elide;
-                            text: root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : root.mode == 2 && root.zones.length > 0 && !root.overview ? "Drag the zone, its edges or the picture. The wheel zooms." : root.video && root.narrow ? "Section " + root.section : "Drag to choose the visible part, the wheel zooms.";
+                            text: root.overview && !root.used ? "This screen is off, so there is nothing to move here." : root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : root.mode == 2 && root.zones.length > 0 && !root.overview ? "Drag the zone, its edges or the picture. The wheel zooms." : root.video && root.narrow ? "Section " + root.section : "Drag to choose the visible part, the wheel zooms.";
                         }
                         if root.loaded && !root.loading: Words { text: "Zoom " + root.zoom-percent + " %"; color: Ink.muted; }
                     }
@@ -680,7 +689,7 @@ export component Main inherits Window {
                 VerticalLayout {
                     alignment: center;
                     if root.busy: Key-button { text: "Cancel"; height: 44px; min-width: 116px; clicked => { root.cancel(); } }
-                    if !root.busy: Stamp { text: "Apply"; min-width: 116px; enabled: root.loaded && !root.loading; clicked => { root.apply(); } }
+                    if !root.busy: Stamp { text: "Apply"; min-width: 116px; enabled: !root.used || (root.loaded && !root.loading); clicked => { root.apply(); } }
                 }
             }
         }

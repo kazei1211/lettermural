@@ -23,6 +23,7 @@ Start `lettermural` without a command. Drop in a picture or video, adjust it in 
 - `lettermural start` plays what was applied last, `lettermural quit` ends the wallpaper.
 - The preview of a video plays while the window is in front. In the timeline below it you look around in the video and choose the section that becomes the wallpaper, up to the full length (at most an hour).
 - Drag the preview to choose the visible part, the wheel zooms. "All" shows all screens as they lie on the desktop.
+- With more than one screen, "Use on screen 2" switches Lettermural off for that screen alone. After Apply it shows what is behind, usually the wallpaper of Windows, and costs nothing. A new screen is on.
 - "Settings" has light and dark colors, themes, the start with Windows, the opening, animations, version, updates and the link to GitHub.
 - "Check for updates" asks GitHub for the newest version; "Update" fetches it, compares its checksum, puts it in place and starts the window and the wallpaper again. Lettermural goes online only when you press these two buttons, and sends nothing about you, your files or your settings.
 - The small "Original" beside the preview shows the same part of the file, for a video the same moment.

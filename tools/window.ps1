@@ -41,6 +41,15 @@ public static class Win {
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
   // The window of the wallpaper process of the tests, 0 without one. The user's has another class.
   public static IntPtr Owner() { return FindWindow("LettermuralOwnerTest", null); }
+  [DllImport("user32")] static extern bool EnumChildWindows(IntPtr p, Each e, IntPtr l);
+  [DllImport("user32")] static extern IntPtr GetShellWindow();
+  [DllImport("user32")] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+  // How many screens that process draws on.
+  public static int Panes() {
+    uint owner; GetWindowThreadProcessId(Owner(), out owner); int n = 0; var s = new StringBuilder(64);
+    Each count = (w, l) => { uint p; GetWindowThreadProcessId(w, out p); GetClassName(w, s, 64); if (owner != 0 && p == owner && s.ToString() == "LettermuralPane") n++; return true; };
+    EnumWindows((w, l) => { EnumChildWindows(w, count, IntPtr.Zero); return true; }, IntPtr.Zero); return n;
+  }
   static IntPtr At(int x, int y) { return (IntPtr)((y << 16) | (x & 0xffff)); }
   public static void Drag(IntPtr w, int x, int y, int x2, int y2) {
     PostMessage(w, 0x200, IntPtr.Zero, At(x, y)); PostMessage(w, 0x201, (IntPtr)1, At(x, y));

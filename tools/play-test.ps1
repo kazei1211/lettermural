@@ -160,6 +160,22 @@ try {
     $null = [Lp]::Menu($p2.Id, $owner, 0x51)
     Check 'menu quits' ($p2.WaitForExit(3000) -and $p2.ExitCode -eq 0)
 
+    # Screens that are off, as the settings window leaves them.
+    if ($sizes.Count -gt 1) {
+        $null = New-Item -ItemType Directory -Force $env:LETTERMURAL_HOME
+        foreach ($off in 1, 0) {
+            $made = 0..($sizes.Count - 1) | ForEach-Object { if ($_ -eq $off) { "made off`nfile " } else { "made x`nfile $dir\part$_.lpw" } }
+            [IO.File]::WriteAllText("$env:LETTERMURAL_HOME\settings.txt", "opened true`n$($made -join "`n")`n")
+            $p2 = Start-Process $exe -ArgumentList 'start' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$dir\off.txt" -RedirectStandardError "$dir\off.err"; $null = $p2.Handle
+            $t = [Diagnostics.Stopwatch]::StartNew(); while (-not (@(Get-Lines 'off') -like 'ready*') -and $t.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 20 }
+            $count = [Lp]::Find($p2.Id, 'LettermuralPane').Count
+            Check "nothing on screen $($off + 1) when it is off" ($count -eq $sizes.Count - 1 -and -not $p2.HasExited) "$count windows"
+            $script:owner = [Lp]::Find($p2.Id, 'LettermuralOwnerTest')[0]; Send 0x10
+            Check 'ends as always' ($p2.WaitForExit(3000) -and $p2.ExitCode -eq 0) (Get-Content "$dir\off.err")
+        }
+        Remove-Item "$env:LETTERMURAL_HOME\settings.txt"
+    }
+
     [IO.File]::WriteAllBytes("$dir\bad.lpw", [byte[]](1..200))
     foreach ($wrong in "$dir\none.lpw", "$dir\bad.lpw") {
         $e = Start-Process $exe -ArgumentList "play `"$wrong`"" -PassThru -Wait -WindowStyle Hidden -RedirectStandardError "$dir\e.txt"

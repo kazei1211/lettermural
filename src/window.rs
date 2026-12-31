@@ -675,7 +675,7 @@ impl App {
         } else {
             zoom.min(MOST_ZOOM)
         };
-        if zoom == self.wall().zoom || self.source().is_none() {
+        if zoom == self.wall().zoom || self.source().is_none() || self.blank() {
             return;
         }
         let screen = self.screen();
@@ -700,6 +700,7 @@ impl App {
     /// The look of a new wallpaper for the same files.
     fn fresh(&self) -> (Vec<Wall>, u32) {
         let new = |w: &Wall| Wall {
+            on: w.on,
             path: w.path.clone(),
             shape: w.shape,
             spots: vec![Spot {
@@ -792,8 +793,9 @@ impl App {
             let model = self.wall().clone();
             for wall in &mut self.s.walls {
                 // Each screen has another shape, so each keeps its own part.
-                let (focus, zoom) = (wall.focus, wall.zoom);
+                let (on, focus, zoom) = (wall.on, wall.focus, wall.zoom);
                 *wall = Wall {
+                    on,
                     focus,
                     zoom,
                     ..model.clone()
@@ -853,9 +855,11 @@ impl App {
     /// Reads the files that are shown if that has not happened yet, one by one.
     fn load(&mut self) {
         let others = 0..if self.overview { self.screens.len() } else { 0 };
-        let missing = std::iter::once(self.now)
-            .chain(others)
-            .find(|i| !self.s.walls[*i].path.as_os_str().is_empty() && !self.read_already(*i));
+        let missing = std::iter::once(self.now).chain(others).find(|i| {
+            let wall = &self.s.walls[*i];
+            let seen = wall.on || *i == self.now;
+            seen && !wall.path.as_os_str().is_empty() && !self.read_already(*i)
+        });
         match missing.map(|i| key(&self.s.walls[i])) {
             Some(key) if self.reading.as_ref() == Some(&key) => {}
             Some(key) => self.start_reading(key, false),
@@ -985,6 +989,8 @@ impl App {
             self.now
         } as i32);
         ui.set_overview(self.overview);
+        ui.set_now(self.now as i32);
+        ui.set_used(wall.on);
         ui.set_same(self.s.same);
         ui.set_loaded(source.is_some());
         ui.set_loading(self.waits());
@@ -1061,6 +1067,13 @@ impl App {
             String::new()
         } else if let Some(trouble) = &self.trouble {
             trouble.clone()
+        } else if !wall.on {
+            let n = self.now + 1;
+            if self.is_shown() {
+                format!("Screen {n} is off. You see what is behind Lettermural there.")
+            } else {
+                format!("Not on your desktop yet. Screen {n} will be off.")
+            }
         } else if source.is_none() {
             String::new()
         } else if selective
@@ -1124,7 +1137,8 @@ impl App {
         let mut jobs = Vec::new();
         for (i, [x, y, w, h]) in spots.into_iter().enumerate() {
             let size = [w, h].map(|v| ((v * scale) as usize).max(1));
-            let job = self.job(i, (size[0], size[1]), None);
+            let on = self.s.walls[i].on;
+            let job = self.job(i, (size[0], size[1]), None).filter(|_| on);
             let (a, b) = self.screens[i];
             let board = Board {
                 x,
@@ -1133,6 +1147,7 @@ impl App {
                 h,
                 name: format!("{}  {a} × {b}", i + 1).into(),
                 on: i == self.now,
+                off: !on,
                 filled: job.is_some(),
                 picture: self.boards.row_data(i).unwrap_or_default().picture,
             };
@@ -1290,16 +1305,27 @@ impl App {
 
     fn origin(&self, i: usize) -> String {
         let wall = &self.s.walls[i];
+        if !wall.on {
+            return settings::OFF.into();
+        }
         settings::origin(&wall.path, &wall.options(self.screens[i]))
     }
 
     fn is_shown(&self) -> bool {
-        self.s.shown.len() == self.screens.len()
+        self.s.shown.len() >= self.screens.len()
             && self.s.shown_dim == self.s.dim
             && (0..self.screens.len()).all(|i| self.s.shown[i].from == self.origin(i))
     }
 
+    /// The chosen screen shows no picture that could be moved.
+    fn blank(&self) -> bool {
+        self.overview && !self.wall().on
+    }
+
     fn pointer(&mut self, kind: i32, x: f64, y: f64) {
+        if self.blank() {
+            return;
+        }
         let seen = self.wall().visible(self.screen());
         let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
         let on = (seen.x + x * seen.w, seen.y + y * seen.h);
@@ -1405,6 +1431,9 @@ impl App {
 
     /// The same by keyboard.
     fn arrow(&mut self, x: i32, y: i32, size: bool) {
+        if self.blank() {
+            return;
+        }
         if self.tool == 2 {
             let (dx, dy) = (x as f32 * 0.02, y as f32 * 0.02);
             self.change_spot("zone", |s| {
@@ -1480,16 +1509,19 @@ impl App {
     /// Converts what changed, then hands everything to the wallpaper process.
     /// Until the last conversion is done the desktop stays as it is.
     fn apply(&mut self) {
-        if self.apply.is_some() || self.source().is_none() {
+        if self.apply.is_some() || (self.wall().on && self.source().is_none()) {
             return;
         }
         self.trouble = None;
-        if let Some(i) = self
-            .s
-            .walls
-            .iter()
-            .position(|w| w.path.as_os_str().is_empty())
-        {
+        // Unplugged screens come after these.
+        let walls = &self.s.walls[..self.screens.len()];
+        if walls.iter().all(|w| !w.on) {
+            let text = "Every screen is off. Switch one on, or press Quit in the menu of the tray icon to end the wallpaper.";
+            self.trouble = Some(text.into());
+            return self.show();
+        }
+        let lacks = |w: &Wall| w.on && w.path.as_os_str().is_empty();
+        if let Some(i) = walls.iter().position(lacks) {
             self.now = i;
             self.trouble = Some(format!("Screen {} has no picture yet. Choose one.", i + 1));
             return self.show();
@@ -1500,7 +1532,11 @@ impl App {
             .as_millis();
         let mut jobs = Vec::new();
         let mut made = Vec::new();
-        for (i, wall) in self.s.walls.iter().enumerate() {
+        for (i, wall) in walls.iter().enumerate() {
+            if !wall.on {
+                made.push(Made::off());
+                continue;
+            }
             let from = self.origin(i);
             let old = self
                 .s
@@ -1520,6 +1556,7 @@ impl App {
                 Made { from, file }
             }));
         }
+        settings::keep_off(&mut made, &self.s.walls);
         let work = Arc::new(Work::default());
         if let Ok(mut state) = work.state.lock() {
             state.1 = "Converting".into();
@@ -1982,8 +2019,7 @@ pub fn run(before: Option<u32>) -> Result<()> {
         update::tell_windows();
     }
     let mut s = Settings::load();
-    let model = s.walls.first().cloned().unwrap_or_default();
-    s.walls.resize(screens.len(), model);
+    s.fit(screens.len());
     settings::clean(&s);
     let still = stands(s.config.motion);
     let curtain = (!still && s.config.opening != 2 && before.is_none()).then_some(Curtain {
@@ -2171,6 +2207,14 @@ fn connect(ui: &Main) {
             a.remember("same");
             a.s.same = !a.s.same;
             a.spread();
+            a.load();
+        })
+    });
+    ui.on_set_used(|| {
+        with(|a| {
+            a.remember("used");
+            let wall = &mut a.s.walls[a.now];
+            wall.on = !wall.on;
             a.load();
         })
     });

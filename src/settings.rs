@@ -55,6 +55,8 @@ impl Default for Spot {
 /// The wallpaper of one screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wall {
+    /// Off: this screen keeps what is behind Lettermural.
+    pub on: bool,
     pub path: PathBuf,
     /// Width by height of the picture, known once it was opened.
     pub shape: f64,
@@ -74,6 +76,7 @@ pub struct Wall {
 impl Default for Wall {
     fn default() -> Self {
         Self {
+            on: true,
             path: PathBuf::new(),
             shape: 0.0,
             start: 0.0,
@@ -205,11 +208,41 @@ impl Wall {
     }
 }
 
+/// What stands in `from` for a screen that is off.
+pub const OFF: &str = "off";
+
 /// A converted wallpaper and what it was made from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     pub from: String,
+    /// Empty for a screen that is off.
     pub file: PathBuf,
+}
+
+impl Made {
+    pub fn off() -> Self {
+        Self {
+            from: OFF.into(),
+            file: PathBuf::new(),
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.from == OFF
+    }
+}
+
+/// Adds the unplugged screens that are off to what goes on the desktop, so that they
+/// stay off when they come back. One that is on gets what a new screen gets.
+pub fn keep_off(made: &mut Vec<Made>, walls: &[Wall]) {
+    let Some(last) = walls.iter().rposition(|w| !w.on) else {
+        return;
+    };
+    let fill = made.iter().rfind(|m| !m.is_off()).cloned();
+    for wall in walls.get(made.len()..=last).into_iter().flatten() {
+        let fill = fill.clone().filter(|_| wall.on);
+        made.push(fill.unwrap_or_else(Made::off));
+    }
 }
 
 /// The window itself. Undo and Reset leave this alone.
@@ -290,6 +323,17 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// At least one wall for each screen. Those of unplugged screens stay for their
+    /// return; a new screen is on.
+    pub fn fit(&mut self, screens: usize) {
+        let model = self.walls.iter().find(|w| w.on).or(self.walls.first());
+        let model = Wall {
+            on: true,
+            ..model.cloned().unwrap_or_default()
+        };
+        self.walls.resize(self.walls.len().max(screens), model);
+    }
+
     /// Written beside the old file first, so a fault never leaves half a file.
     pub fn save(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(home())?;
@@ -311,6 +355,7 @@ impl Settings {
         lines.extend(self.config.live.map(|on| format!("live {on}")));
         for w in &self.walls {
             lines.push("screen".into());
+            lines.push(format!("on {}", w.on));
             lines.push(format!("path {}", w.path.display()));
             lines.push(format!("shape {}", w.shape));
             lines.push(format!("start {}", w.start));
@@ -380,6 +425,7 @@ impl Settings {
                     _ => {
                         let w = s.walls.last_mut()?;
                         match name {
+                            "on" => w.on = value.parse().ok()?,
                             "path" => w.path = value.into(),
                             "shape" => w.shape = within(0.0, 1e4)?,
                             "start" => w.start = within(0.0, 1e6)?,
@@ -457,6 +503,7 @@ mod tests {
     #[test]
     fn settings_survive_the_file() {
         let wall = Wall {
+            on: false,
             path: "C:\\Bilder und so\\ä b.mp4".into(),
             shape: 1.7,
             start: 12.5,
@@ -489,10 +536,13 @@ mod tests {
             },
             same: false,
             walls: vec![Wall::default(), wall],
-            shown: vec![Made {
-                from: "1 2 --mono C:\\a b.png".into(),
-                file: "C:\\x y\\1.lpw".into(),
-            }],
+            shown: vec![
+                Made {
+                    from: "1 2 --mono C:\\a b.png".into(),
+                    file: "C:\\x y\\1.lpw".into(),
+                },
+                Made::off(),
+            ],
             shown_dim: 30,
         };
         assert_eq!(Settings::read(&s.write()), s);
@@ -509,6 +559,53 @@ mod tests {
         };
         assert_eq!(s, plain);
         assert_eq!(Settings::read("\u{0}\u{1}"), Settings::default());
+    }
+
+    #[test]
+    fn screens_of_an_old_file_are_on() {
+        let s = Settings::read("same false\nscreen\npath a.png\nscreen\npath b.png\non maybe");
+        assert!(s.walls.len() == 2 && s.walls.iter().all(|w| w.on));
+    }
+
+    #[test]
+    fn screens_come_and_go() {
+        let mut s = Settings::read("screen\non false\npath a.png\nscreen\npath b.png");
+        // One was unplugged: its choice stays for its return.
+        s.fit(1);
+        assert_eq!(s.walls.len(), 2);
+        // A new one is on, with the look of one that is on.
+        s.fit(3);
+        assert!(s.walls[2].on && s.walls[2].path == Path::new("b.png"));
+        s.walls.truncate(1);
+        s.fit(2);
+        assert!(!s.walls[0].on && s.walls[1].on);
+        let mut empty = Settings::default();
+        empty.fit(2);
+        assert!(empty.walls.iter().all(|w| w.on));
+    }
+
+    #[test]
+    fn an_unplugged_screen_stays_off() {
+        let wall = |on: &bool| Wall {
+            on: *on,
+            ..Default::default()
+        };
+        let one = Made {
+            from: "1".into(),
+            file: "1.lpw".into(),
+        };
+        let kept = |on: &[bool]| {
+            let mut made = vec![one.clone()];
+            keep_off(&mut made, &on.iter().map(wall).collect::<Vec<_>>());
+            made
+        };
+        assert_eq!(kept(&[true]).len(), 1);
+        assert_eq!(kept(&[true, true]).len(), 1);
+        assert_eq!(kept(&[true, false]), [one.clone(), Made::off()]);
+        assert_eq!(
+            kept(&[true, true, false, true]),
+            [one.clone(), one.clone(), Made::off()]
+        );
     }
 
     #[test]
