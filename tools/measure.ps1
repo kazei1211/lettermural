@@ -42,7 +42,9 @@ foreach ($run in $Runs.Split(',')) {
     $g0 = Read-Gpu
     if ($p) { $p.Refresh(); $c0 = $p.TotalProcessorTime }
     $t0 = Get-Date
-    Start-Sleep $Seconds
+    # Waits for the whole time and gives the average processor clock in percent of the
+    # base clock: at a low clock the same work takes a larger share of the time.
+    $speed = (Get-Counter '\Processor Information(_Total)\% Processor Performance' -SampleInterval $Seconds -MaxSamples 1).CounterSamples[0].CookedValue
     if ($p) { $p.Refresh(); $c1 = $p.TotalProcessorTime; $mem = $p.PrivateMemorySize64 / 1MB; $ws = (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($p.Id)").WorkingSetPrivate / 1MB }
     $cs = ((Get-Date) - $t0).TotalSeconds
     $g1 = Read-Gpu
@@ -73,7 +75,7 @@ foreach ($run in $Runs.Split(',')) {
         Run = $run; OwnGpu = '{0:n2}' -f $own; DwmGpu = '{0:n2}' -f $d; AllGpu = '{0:n1}' -f $all
         MHz = '{0:n0}' -f $clock; OwnAtMax = '{0:n3}' -f ($own * $clock / $max); DwmAtMax = '{0:n3}' -f ($d * $clock / $max)
         Watt = '{0:n1}' -f $watt; OwnCpu = $cpu; DwmCpu = '{0:n3}' -f (($dc1 - $dc0) / 1e5 / $s / $cores)
-        CommitMB = '{0:n1}' -f $mem; TaskManagerMB = '{0:n1}' -f $ws; Note = $note
+        CpuClock = '{0:n0}' -f $speed; CommitMB = '{0:n1}' -f $mem; TaskManagerMB = '{0:n1}' -f $ws; Note = $note
     }
     # One line at a time, so a later fault does not lose earlier results.
     $csv = $row | ConvertTo-Csv -NoTypeInformation | ForEach-Object { $_.Replace([string][char]34, '') }

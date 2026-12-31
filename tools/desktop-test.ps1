@@ -10,8 +10,8 @@ Start-Sleep 5
 $shell = New-Object -ComObject Shell.Application
 $shell.MinimizeAll()
 try {
-    Start-Sleep 2
-    & (Join-Path $PSScriptRoot 'measure.ps1') -Seconds 6 -Runs 'none,--kind part,--kind all,--kind part --fps 10,--kind all --fps 10,none' |
+    Start-Sleep 6 # let the minimizing settle
+    & (Join-Path $PSScriptRoot 'measure.ps1') -Seconds 6 -Runs 'none,--kind part,none,--kind all,none,--kind all --fps 10,none' |
         ForEach-Object { Add-Content $result $_ -Encoding utf8 }
 } finally {
     $shell.UndoMinimizeALL()
