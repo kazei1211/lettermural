@@ -15,11 +15,12 @@ The law for this window. Style: Dither terminal (68), palette: its own black, wa
   - Known share: the full tiles end exactly there and have no holes; a light pulse runs through them, the front beyond is in ink, and gray tiles fly to it through the empty part. The number stands below at the right; at 100 % no ink is left.
   - Unknown: four pictures in turn, 0.6 s each, no number. Each arrives with its own movement: tiles shoot in, glide over, squeeze together, join.
   - End: the block fills up in 0.15 s, then opens from the middle in 0.3 s, tile by tile; the words go first.
+  - After converting that took over 1 s, the word comes before it opens: the full block squeezes, jumps and joins into COMPLETED in 0.9 s, heavy letters side by side of which only the openings are empty, with a thin joint between them. It stands 0.9 s, "It is on your desktop" below. Never after reading, an error or Cancel.
   - Tones of the tiles from #F0EEEA to #7A756D.
   - A few words below at the left say what is being done.
   - Under 0.3 s of waiting shows nothing; what is shown stays 0.4 s. After an error or Cancel it goes at once.
   - Things arrive tile by tile, fast at first, then slowing; nothing fades, bounces or flashes more than 3 times a second. 30 pictures a second at most, none when nothing waits.
-  - Windows' "Animation effects" off: no opening, a still block with share and number.
+  - Windows' "Animation effects" off: no opening, a still block with share and number, the word stands at once.
 - **Original:** a small picture of the file, the same part as the preview, below a wide screen or beside a tall one, whichever leaves the preview larger. It has the word "Original" and is only looked at.
 - **Words:** sentence case, short, verbs on buttons. Long explanations sit behind an "i".
 - **Hands:** every control works by mouse and keyboard, 28 or more high, focus is a 2 px light frame.
