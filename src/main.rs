@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod autostart;
+mod colors;
 mod convert;
 mod desktop;
 mod glyphs;
@@ -44,6 +45,7 @@ fn main() {
         Some("start") => play::start(),
         Some("look") => convert::look(args),
         Some("film") => convert::film(args),
+        Some("strip") => convert::strip(args),
         Some("convert") => convert::run(args),
         Some("frame") => convert::frame(args),
         Some("sample") => scene::run(args),

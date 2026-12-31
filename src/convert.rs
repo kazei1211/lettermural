@@ -6,9 +6,12 @@ use crate::letters::{Colors, Look, Painter, Zone};
 use crate::media::{self, Kind, Result, SECOND, Step, Video, Want};
 use crate::pack::{self, Info, Reader, Writer};
 use crate::preview::{self, Drawing};
-use crate::settings::{BACKGROUND, CELLS, MAX_ZONES, TEXT, color};
-use std::io::Write;
+use crate::settings::{
+    BACKGROUND, CELLS, MAX_ZONES, MOST_SECTION, MOST_ZOOM, SECTION, TEXT, color,
+};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFStartup};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -19,14 +22,15 @@ use windows::core::PCWSTR;
 pub const USAGE: &str =
     "letterpane convert FROM TO --screen W H [--size s|m|l] [--set ascii|blocks|dots]
     [--mono | --original | --accent PICK,TOLERANCE,ACCENT[,LEFT,TOP,WIDTH,HEIGHT]]...
-    [--contrast N] [--focus X Y] [--text COLOR] [--background COLOR]
+    [--contrast N] [--focus X Y] [--zoom N] [--text COLOR] [--background COLOR]
     [--start SECONDS] [--seconds N] [--fps N]
   Colors as RRGGBB, shares and tolerance from 0 to 1. Up to 8 --accent, the first one wins.";
 
-const MAX_SECONDS: f64 = 60.0;
 /// Longest side of the pictures of a film: twice the columns of the smallest
 /// letters on a large screen, more would not be seen in the preview.
 const LIVE: usize = 960;
+/// The same for the small pictures of the timeline.
+const STRIP: usize = 128;
 /// How far a film may be late and still catch up.
 const BEHIND: Duration = Duration::from_millis(200);
 
@@ -38,6 +42,7 @@ struct Order {
     cell: (usize, usize),
     look: Look,
     focus: (f64, f64),
+    zoom: f64,
     start: f64,
     seconds: f64,
     fps: u8,
@@ -73,8 +78,9 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             background: BACKGROUND,
         },
         focus: (0.5, 0.5),
+        zoom: 1.0,
         start: 0.0,
-        seconds: MAX_SECONDS,
+        seconds: SECTION,
         fps: 15,
     };
     while let Some(arg) = args.next() {
@@ -94,7 +100,8 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             "--contrast" => o.look.contrast = number(0.1, 5.0)? as f32,
             "--focus" => o.focus = (number(0.0, 1.0)?, number(0.0, 1.0)?),
             "--start" => o.start = number(0.0, 1e6)?,
-            "--seconds" => o.seconds = number(0.1, MAX_SECONDS)?,
+            "--seconds" => o.seconds = number(0.1, MOST_SECTION)?,
+            "--zoom" => o.zoom = number(1.0, MOST_ZOOM)?,
             "--fps" => o.fps = number(1.0, 60.0)? as u8,
             "--mono" => o.look.colors = Colors::Mono,
             "--original" => o.look.colors = Colors::Original,
@@ -189,6 +196,7 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
         rows,
         shape,
         focus: o.focus,
+        zoom: o.zoom,
     };
     let info = Info {
         cell: o.cell,
@@ -290,91 +298,219 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
-/// `letterpane look FROM START`: a small copy of the file for the preview, sent
+/// `letterpane look FROM START SECONDS`: a small copy of the file for the preview, sent
 /// to the settings window. Of a video some pictures of the part that will play.
 pub fn look(args: impl Iterator<Item = String>) -> Result<()> {
     look_at(args).map_err(plain)
 }
 
-/// `letterpane film FROM START FPS`: the part that will play, again and again, for
-/// the live preview. Ends when nobody reads it any more; as long as the reader
-/// takes nothing it waits and costs nothing.
+/// What a film is asked for, one line each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wish {
+    /// Again and again from the first to the second time, with this step. Goes on
+    /// where it is, if that lies between them.
+    Play(i64, i64, i64),
+    Stop,
+    /// Shows the picture at this time and stands.
+    At(i64),
+}
+
+fn wish(line: &str) -> Option<Wish> {
+    let mut words = line.split(' ');
+    let name = words.next()?;
+    let mut time = || {
+        let seconds: f64 = words.next()?.parse().ok()?;
+        (0.0..1e6)
+            .contains(&seconds)
+            .then_some((seconds * SECOND as f64) as i64)
+    };
+    match name {
+        "play" => {
+            let (from, to) = (time()?, time()?);
+            let fps: i64 = words.next()?.parse().ok()?;
+            ((1..=60).contains(&fps) && from < to).then(|| Wish::Play(from, to, SECOND / fps))
+        }
+        "at" => time().map(Wish::At),
+        "stop" => Some(Wish::Stop),
+        _ => None,
+    }
+}
+
+/// The whole picture, small.
+fn whole(size: (f64, f64), most: usize) -> Want {
+    let (w, h) = preview::small(size, most);
+    Want {
+        cols: w / 2,
+        rows: h / 4,
+        shape: size.0 / size.1,
+        focus: (0.5, 0.5),
+        zoom: 1.0,
+    }
+}
+
+/// Opens a video and tries its first picture, without the card if that fails.
+fn opened(from: &Path) -> Result<Video> {
+    if media::kind(from)? != Kind::Mp4 {
+        return Err("Only videos move.".into());
+    }
+    let first = |card| {
+        let mut v = Video::open(from, card)?;
+        v.step(0).map(|_| v)
+    };
+    first(true).or_else(|_| first(false))
+}
+
+/// `letterpane film FROM`: pictures of a video for the live preview, as asked for on
+/// the input. Ends with the window; as long as nothing is asked it waits and costs
+/// nothing.
 pub fn film(args: impl Iterator<Item = String>) -> Result<()> {
     film_of(args).map_err(plain)
 }
 
 fn film_of(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let usage = "letterpane film FROM START FPS";
-    let from = PathBuf::from(args.next().ok_or(usage)?);
-    let start: f64 = args.next().ok_or(usage)?.parse()?;
-    let fps: u8 = args.next().ok_or(usage)?.parse()?;
-    if !(1..=60).contains(&fps) || !(0.0..1e6).contains(&start) {
-        return Err(usage.into());
-    }
+    let from = PathBuf::from(args.next().ok_or("letterpane film FROM")?);
     limit()?;
     prepare()?;
-    if media::kind(&from)? != Kind::Mp4 {
-        return Err("Only videos move.".into());
-    }
-    let start = (start * SECOND as f64) as i64;
-    let step = SECOND / i64::from(fps);
-    let mut video = Video::open(&from, true)
-        .and_then(|mut v| {
-            v.seek(start)?;
-            v.step(start)?;
-            Ok(v)
-        })
-        .or_else(|_| Video::open(&from, false))?;
+    let (say, wishes) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(|l| l.ok()) {
+            if let Some(wish) = wish(&line) {
+                let _ = say.send(wish);
+            }
+        }
+        // The window is gone.
+        std::process::exit(0);
+    });
+    let mut video = opened(&from)?;
     // It plays in real time, which already limits the work.
     video.pace = f64::INFINITY;
-    let size = preview::small(video.size(), LIVE);
-    let want = Want {
-        cols: size.0 / 2,
-        rows: size.1 / 4,
-        shape: video.size().0 / video.size().1,
-        focus: (0.5, 0.5),
-    };
-    let part = (video.length - start).min((MAX_SECONDS * SECOND as f64) as i64);
+    let want = whole(video.size(), LIVE);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    preview::send_size(&mut out, size)?;
-    let mut due = Instant::now();
+    preview::send_size(&mut out, (want.cols * 2, want.rows * 4))?;
+    let mut send = |video: &Video, at: i64| -> Result<()> {
+        let time = at as f64 / SECOND as f64;
+        Ok(preview::send_picture(
+            &mut out,
+            time,
+            &video.samples(&want)?,
+        )?)
+    };
+
+    let mut play = None;
+    // Where it stands, and whether the video still has to go there.
+    let (mut at, mut away) = (0, true);
+    // Something to show while it stands: first the nearest key frame, then exactly.
+    let (mut quick, mut exact) = (false, false);
+    // The last key frame that was shown, and how far the exact one was looked for.
+    let (mut key, mut reach) = (-1, 0);
+    let (mut due, mut sent) = (Instant::now(), true);
     loop {
-        video.seek(start)?;
-        let mut sent = false;
-        for i in 0..(part / step).max(1) {
-            match video.step(start + i * step)? {
-                Step::New => {
-                    preview::send_picture(&mut out, &video.samples(&want)?)?;
-                    sent = true;
+        let first = if quick || exact || play.is_some() {
+            let wait = match play {
+                Some(_) => due.saturating_duration_since(Instant::now()),
+                None => Duration::ZERO,
+            };
+            match wishes.recv_timeout(wait) {
+                Ok(wish) => Some(wish),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        } else {
+            Some(wishes.recv()?)
+        };
+        for wish in first.into_iter().chain(wishes.try_iter()) {
+            match wish {
+                Wish::Play(from, to, step) => {
+                    (play, quick, exact, sent) = (Some((from, to, step)), false, false, true);
+                    if !(from..to).contains(&at) {
+                        (at, away) = (from, true);
+                    }
                 }
-                Step::Same => {}
-                Step::End => break,
+                Wish::Stop => play = None,
+                Wish::At(time) => {
+                    at = time.min((video.length - SECOND / 10).max(0));
+                    (play, away, quick, exact) = (None, true, true, true);
+                }
+            }
+        }
+        if let Some((from, to, step)) = play {
+            if Instant::now() < due {
+                continue;
+            }
+            if away {
+                video.seek(at)?;
+                away = false;
+            }
+            let found = video.step(at)?;
+            if found == Step::New {
+                send(&video, at)?;
+                sent = true;
+            }
+            at += step;
+            if found == Step::End || at >= to {
+                if !std::mem::take(&mut sent) {
+                    return Err("The video contains no pictures.".into());
+                }
+                (at, away) = (from, true);
             }
             // After a pause it goes on from here instead of catching up.
-            due = (due + Duration::from_secs(1) / u32::from(fps)).max(Instant::now() - BEHIND);
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        }
-        if !sent {
-            return Err("The video contains no pictures.".into());
+            let next = due + Duration::from_nanos(step as u64 * 100);
+            due = next.max(Instant::now() - BEHIND);
+        } else if std::mem::take(&mut quick) {
+            video.seek(at)?;
+            video.step(0)?;
+            reach = video.time();
+            // Not again and again while the hand moves between the same two.
+            if std::mem::replace(&mut key, reach) != reach {
+                send(&video, at)?;
+            }
+        } else if exact {
+            // In parts, so that a newer wish does not have to wait.
+            reach = (reach + SECOND / 5).min(at.max(reach));
+            exact = video.step(reach)? != Step::End && reach < at;
+            if !exact {
+                send(&video, at)?;
+                away = false;
+            }
         }
     }
 }
 
-fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let usage = "letterpane look FROM START";
+/// `letterpane strip FROM COUNT`: small pictures from the whole length of a video,
+/// for the timeline.
+pub fn strip(args: impl Iterator<Item = String>) -> Result<()> {
+    strip_of(args).map_err(plain)
+}
+
+fn strip_of(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let usage = "letterpane strip FROM COUNT";
     let from = PathBuf::from(args.next().ok_or(usage)?);
-    let start: f64 = args.next().ok_or(usage)?.parse()?;
+    let count: i64 = args.next().ok_or(usage)?.parse()?;
     limit()?;
     prepare()?;
-    let whole = |size: (f64, f64), most: usize| {
-        let (w, h) = preview::small(size, most);
-        Want {
-            cols: w / 2,
-            rows: h / 4,
-            shape: size.0 / size.1,
-            focus: (0.5, 0.5),
+    let mut video = opened(&from)?;
+    let want = whole(video.size(), STRIP);
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    preview::send_size(&mut out, (want.cols * 2, want.rows * 4))?;
+    for i in 0..count {
+        let at = video.length / count * i + video.length / count / 2;
+        // The nearest key frame will do, that is quick.
+        video.seek(at)?;
+        if video.step(0)? == Step::New {
+            let time = at as f64 / SECOND as f64;
+            preview::send_picture(&mut out, time, &video.samples(&want)?)?;
         }
-    };
+    }
+    Ok(())
+}
+
+fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let usage = "letterpane look FROM START SECONDS";
+    let from = PathBuf::from(args.next().ok_or(usage)?);
+    let start: f64 = args.next().ok_or(usage)?.parse()?;
+    let seconds: f64 = args.next().ok_or(usage)?.parse()?;
+    limit()?;
+    prepare()?;
     let kind = media::kind(&from)?;
     let mut size = (0, 0);
     let mut length = 0.0;
@@ -390,7 +526,7 @@ fn look_at(mut args: impl Iterator<Item = String>) -> Result<()> {
             // The end itself shows nothing.
             let start =
                 ((start * SECOND as f64) as i64).clamp(0, (video.length - SECOND / 10).max(0));
-            let part = (video.length - start).min((MAX_SECONDS * SECOND as f64) as i64);
+            let part = (video.length - start).min((seconds * SECOND as f64) as i64);
             for i in 0..LOOKS {
                 video.seek(start + part * i / LOOKS)?;
                 // The first one is shown, so it is exact; for the others the

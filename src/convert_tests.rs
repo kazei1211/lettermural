@@ -83,6 +83,7 @@ fn want(cols: usize, rows: usize) -> Want {
         rows,
         shape: cols as f64 / rows as f64 / 2.0,
         focus: (0.5, 0.5),
+        zoom: 1.0,
     }
 }
 
@@ -344,7 +345,7 @@ fn orders_are_checked() {
         "a b --screen 0 0",
         "a b --screen 100000 1080",
         "a b --screen 1920 1080 --fps 0",
-        "a b --screen 1920 1080 --seconds 61",
+        "a b --screen 1920 1080 --seconds 3601",
         "a b --screen 1920 1080 --contrast NaN",
         "a b --screen 1920 1080 --text red",
         "a b --screen 1920 1080 --text +12345",

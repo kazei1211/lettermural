@@ -1,15 +1,17 @@
+// Set by the program from colors.rs; these are the dark ones.
 export global Ink {
+    in property <bool> light;
     in property <color> accent: #F0384F;
-    out property <color> accent-hover: accent.brighter(0.15);
-    out property <color> accent-press: accent.brighter(0.35);
-    out property <color> bg: #0B0B0B;
-    out property <color> surface: #161513;
-    out property <color> text: #F0EEEA;
-    out property <color> muted: #A39E96;
-    out property <color> edge: #7A756D;
-    out property <color> divider: #34312D;
-    out property <color> hover: #1E1C1A;
-    out property <color> danger: #FFB454;
+    out property <color> accent-hover: light ? accent.darker(0.15) : accent.brighter(0.15);
+    out property <color> accent-press: light ? accent.darker(0.35) : accent.brighter(0.35);
+    in property <color> bg: #0B0B0B;
+    in property <color> surface: #161513;
+    in property <color> text: #F0EEEA;
+    in property <color> muted: #A39E96;
+    in property <color> edge: #7A756D;
+    in property <color> divider: #34312D;
+    in property <color> hover: #1E1C1A;
+    in property <color> danger: #FFB454;
 }
 
 // Which control got the focus, so that the column can scroll to it.
@@ -391,6 +393,9 @@ export component Colors-row inherits VerticalLayout {
     // Any other color may be typed.
     in property <bool> free: true;
     callback chosen(color);
+    // Instead of by color: which one is chosen.
+    in property <int> current: -1;
+    callback picked(int);
     callback typed(string) -> bool;
     property <bool> wrong;
     spacing: 4px;
@@ -406,28 +411,30 @@ export component Colors-row inherits VerticalLayout {
                 border-color: Ink.edge;
             }
         }
-        for one[i] in root.ready: Rectangle {
+        for one[i] in root.ready: swatch := Rectangle {
+            property <bool> on: root.current < 0 ? one == root.value : i == root.current;
+            function choose() { root.chosen(one); root.picked(i); }
             width: 28px;
             height: 36px;
             accessible-role: button;
             accessible-label: root.name + ": " + root.names[i];
             accessible-checkable: true;
-            accessible-checked: one == root.value;
-            accessible-action-default => { root.chosen(one); }
+            accessible-checked: self.on;
+            accessible-action-default => { self.choose(); }
             Rectangle {
                 width: 28px;
                 height: 28px;
                 background: one;
-                border-width: one == root.value ? 2px : 1px;
-                border-color: one == root.value ? Ink.text : Ink.edge;
+                border-width: swatch.on ? 2px : 1px;
+                border-color: parent.on ? Ink.text : Ink.edge;
                 Rectangle {
                     width: 10px;
                     height: 10px;
-                    visible: one == root.value;
+                    visible: swatch.on;
                     background: Ink.bg;
                 }
             }
-            press := Press { clicked => { root.chosen(one); } }
+            press := Press { clicked => { parent.choose(); } }
             if press.has-focus: Ring { gap-x: 3px; gap-y: -1px; }
         }
         if root.free: Rectangle {
@@ -586,5 +593,153 @@ export component Picker inherits VerticalLayout {
         name: root.name + ", hue";
         high: 359; value: root.hue;
         moved(v) => { root.hue = v; root.chosen(root.mixed); }
+    }
+}
+
+// One hand of the timeline: a start, an end or the place that is seen.
+component Hand inherits Rectangle {
+    in property <string> name;
+    in property <float> value;
+    in property <float> high;
+    in property <MouseCursor> cursor: ew-resize;
+    // Pixels for a second.
+    in property <length> second;
+    callback moved(float);
+    callback done();
+    accessible-role: slider;
+    accessible-label: root.name;
+    accessible-value: round(root.value * 10) / 10;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.high;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.to(root.value + 1); }
+    accessible-action-decrement => { root.to(root.value - 1); }
+    accessible-action-set-value(v) => { if (v.is-float()) { root.to(v.to-float()); } }
+    function to(v: float) {
+        root.moved(clamp(v, 0, root.high));
+        root.done();
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.to(root.value + (event.modifiers.shift ? 10 : 1)); return accept; }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.to(root.value - (event.modifiers.shift ? 10 : 1)); return accept; }
+            if (event.text == Key.Home) { root.to(0); return accept; }
+            if (event.text == Key.End) { root.to(root.high); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        // The hand moves along with the pointer, so only the way inside it counts.
+        mouse-cursor: root.cursor;
+        moved => {
+            if (self.pressed && root.second > 0) {
+                root.moved(root.value + (self.mouse-x - self.pressed-x) / root.second);
+            }
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { keys.focus(); }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.done(); }
+        }
+    }
+    @children
+    if keys.has-focus: Ring { gap-x: 3px; gap-y: 3px; }
+}
+
+// A whole video in small pictures; the part between the two ends plays.
+export component Timeline inherits Rectangle {
+    in property <[image]> pictures;
+    in property <float> length;
+    in property <float> from;
+    in property <float> to;
+    in property <float> at;
+    callback look(float);
+    callback set-from(float);
+    callback set-to(float);
+    callback shift(float);
+    callback done();
+    property <length> end: 12px;
+    property <length> room: max(1px, self.width - 2 * end);
+    property <length> second: root.length > 0 ? room / root.length : 0px;
+    pure function place(time: float) -> length { end + time * second }
+    height: 62px;
+    strip := Rectangle {
+        x: end;
+        y: 14px;
+        width: room;
+        height: 48px;
+        clip: true;
+        background: Ink.surface;
+        for one[i] in root.pictures: Image {
+            x: i * parent.width / root.pictures.length;
+            width: parent.width / root.pictures.length + 1px;
+            height: 100%;
+            source: one;
+            image-fit: cover;
+        }
+        // What does not play.
+        Rectangle { x: 0px; width: root.from * second; background: Ink.bg.with-alpha(0.72); }
+        Rectangle { x: root.to * second; width: max(0px, parent.width - self.x); background: Ink.bg.with-alpha(0.72); }
+        search := TouchArea {
+            mouse-cursor: pointer;
+            function follow() { root.look(clamp(self.mouse-x / second, 0, root.length)); }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { self.follow(); }
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.done(); }
+            }
+            moved => { self.follow(); }
+            scroll-event(e) => {
+                root.look(clamp(root.at - (e.delta-y + e.delta-x) / 60px, 0, root.length));
+                root.done();
+                accept
+            }
+        }
+    }
+    // The whole section: a bar above the pictures.
+    Hand {
+        x: place(root.from);
+        y: 0px;
+        width: max(4px, (root.to - root.from) * second);
+        height: 12px;
+        name: "Section";
+        cursor: move;
+        value: root.from; high: max(0, root.length - (root.to - root.from)); second: second;
+        moved(t) => { root.shift(t); }
+        done => { root.done(); }
+        background: Ink.accent;
+        for i in parent.width > 60px ? 3 : 0: Rectangle { x: parent.width / 2 - 7px + i * 6px; y: 4px; width: 3px; height: 4px; background: Ink.bg; }
+    }
+    Rectangle { x: place(root.from); y: 12px; width: max(4px, (root.to - root.from) * second); height: 2px; background: Ink.accent; }
+    Rectangle { x: place(root.from); y: 60px; width: max(4px, (root.to - root.from) * second); height: 2px; background: Ink.accent; }
+    Hand {
+        x: place(root.from) - self.width;
+        width: 12px;
+        name: "Section start";
+        value: root.from; high: root.length; second: second;
+        moved(t) => { root.set-from(t); }
+        done => { root.done(); }
+        background: Ink.accent;
+        Rectangle { width: 2px; height: 18px; background: Ink.bg; }
+    }
+    Hand {
+        x: max(place(root.to), place(root.from) + 4px);
+        width: 12px;
+        name: "Section end";
+        value: root.to; high: root.length; second: second;
+        moved(t) => { root.set-to(t); }
+        done => { root.done(); }
+        background: Ink.accent;
+        Rectangle { width: 2px; height: 18px; background: Ink.bg; }
+    }
+    Hand {
+        x: place(clamp(root.at, 0, root.length)) - self.width / 2;
+        y: 12px;
+        width: 10px;
+        height: 50px;
+        name: "Position";
+        value: root.at; high: root.length; second: second;
+        moved(t) => { root.look(t); }
+        done => { root.done(); }
+        Rectangle { width: 4px; background: Ink.bg; }
+        Rectangle { width: 2px; background: Ink.text; }
     }
 }

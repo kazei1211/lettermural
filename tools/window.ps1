@@ -49,6 +49,8 @@ public static class Win {
   }
   // Tells the window that it is in front, without taking the focus from anyone.
   public static void Front(IntPtr w, bool on) { PostMessage(w, 0x86, (IntPtr)(on ? 1 : 0), IntPtr.Zero); PostMessage(w, on ? 0x7u : 0x8u, IntPtr.Zero, IntPtr.Zero); }
+  // One notch of the wheel at a place inside; up is towards 1.
+  public static void Wheel(IntPtr w, int x, int y, int notches) { var o = Origin(w); PostMessage(w, 0x200, IntPtr.Zero, At(x, y)); PostMessage(w, 0x20A, (IntPtr)(notches * 120 << 16), At(o[0] + x, o[1] + y)); System.Threading.Thread.Sleep(60); }
   public static void Leave(IntPtr w) { PostMessage(w, 0x200, IntPtr.Zero, At(4, 4)); }
   public static void Key(IntPtr w, int key) { PostMessage(w, 0x100, (IntPtr)key, (IntPtr)1); PostMessage(w, 0x101, (IntPtr)key, (IntPtr)(unchecked((int)0xC0000001))); System.Threading.Thread.Sleep(40); }
 }

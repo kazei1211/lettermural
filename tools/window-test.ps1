@@ -31,6 +31,7 @@ function Wait-Look($o, $end, $ms = 4000) {
     do { $now = [Win]::Shot($o.Window); $d = [Win]::Differ($now, $end); $now.Dispose(); if ($d -lt 0.002) { return $t.ElapsedMilliseconds } } while ($t.ElapsedMilliseconds -lt $ms)
     -1
 }
+function Get-Number($o, $name, $what = 'Value') { $r = $null; $e = Get-Part $o $name; $null = $e.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern, [ref]$r); $r.Current.$what }
 function Get-Progress($o) { $o.Root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::ProgressBar))) }
 function Get-Percent($o) { $e = Get-Progress $o; $r = $null; if ($e -and $e.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern, [ref]$r)) { $r.Current.Value } elseif ($e -and $e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$r)) { [double]$r.Current.Value } else { -1 } }
 
@@ -63,15 +64,15 @@ try {
     Check 'short opening afterwards' ($brief -gt 200 -and $brief -lt 900) "$brief ms"
     New-Home 'first' '' -First; $o = Open-Window; Start-Sleep -Milliseconds 500; [Win]::Key($o.Window, 0x41); $key = Wait-Look $o $end; $null = Close-Window $o
     Check 'a key ends the opening' ($key -ge 0 -and $key -lt 300) "$key ms"
-    New-Home 'first' '' -First; $o = Open-Window; $b = Get-Box $o 'More settings'; Start-Sleep -Milliseconds 400
+    New-Home 'first' '' -First; $o = Open-Window; $b = Get-Box $o 'Settings'; Start-Sleep -Milliseconds 400
     $at = [int]($b[0] + 20), [int]($b[1] + 15); [Win]::Drag($o.Window, $at[0], $at[1], $at[0], $at[1]); [Win]::Leave($o.Window); $click = Wait-Look $o $end
-    Check 'a click ends the opening and presses nothing' ($click -ge 0 -and $click -lt 400 -and -not (Get-Part $o 'Fewer settings' -Maybe)) "$click ms"
+    Check 'a click ends the opening and presses nothing' ($click -ge 0 -and $click -lt 400 -and -not (Get-Part $o 'Check for updates' -Maybe)) "$click ms"
     $null = Close-Window $o; $end.Dispose()
 
     New-Home 'edit' $file
     $o = Open-Window
     Check 'shows the file' (Wait-Text $o '*Not on your desktop yet*')
-    foreach ($size in @(760, 520), @(2500, 1300), @(760, 1300), @(2500, 520)) {
+    foreach ($size in @(860, 520), @(2500, 1300), @(860, 1300), @(2500, 520)) {
         [Win]::Size($o.Window, $size[0], $size[1]); Start-Sleep -Milliseconds 300
         $p = Get-Box $o 'Preview of*'; $q = Get-Box $o 'Original file*'
         $apart = $q[0] -ge $p[0] + $p[2] -or $q[1] -ge $p[1] + $p[3]
@@ -101,7 +102,7 @@ try {
     Push-Part $o 'Undo'
     Check 'undo brings the zone back' ([bool](Get-Part $o 'Zone 8'))
     if ($screens -gt 1) {
-        Push-Part $o (@((Get-Names $o) -match '^RadioButton\|2  ')[0] -replace '^RadioButton\|')
+        Push-Part $o 'Screen 2'
         Start-Sleep -Milliseconds 200; Move-In $o 0.8 0.08 0.2 0.08; Shoot $o 'second'
     }
     $null = Close-Window $o
@@ -112,6 +113,27 @@ try {
     Check 'color and zones are kept' ($zones.Count -eq 8 * $screens -and $zones[1] -match ' 00FF80 ') $zones.Count
     $focus = @($s -match '^focus ')
     if ($screens -gt 1) { Check 'each screen keeps its own part' ($focus[0] -eq 'focus 0.5 0.5' -and $focus[1] -ne $focus[0]) ($focus -join ', ') }
+
+    # Zoom, reset, all screens and the settings of the window.
+    New-Home 'view' $file; $o = Open-Window; $null = Wait-Text $o '*Not on your desktop yet*'
+    [Win]::Size($o.Window, 1180, 1200); Start-Sleep -Milliseconds 300; $b = Get-Box $o 'Preview of*'
+    Push-Part $o 'Selective'; Push-Part $o 'Limit to a zone'; Move-In $o 0.5 0.5 0.7 0.7
+    1..4 | ForEach-Object { [Win]::Wheel($o.Window, $b[0] + 0.25 * $b[2], $b[1] + 0.5 * $b[3], 1) }
+    Shoot $o 'zoomed'; Check 'the wheel zooms' ((Wait-Text $o '*Zoom 175 %*')) ((Get-Names $o) -like '*Zoom *%')
+    Push-Part $o 'Reset'; Check 'reset' ((Wait-Text $o '*Zoom 100 %*') -and -not (Get-Part $o 'Remove zone' -Maybe) -and -not (Get-Part $o 'Reset').Current.IsEnabled)
+    Push-Part $o 'Undo'; Check 'undo takes the reset back' ((Wait-Text $o '*Zoom 175 %*') -and [bool](Get-Part $o 'Remove zone' -Maybe))
+    if ($screens -gt 1) {
+        Push-Part $o 'All'; Start-Sleep -Milliseconds 300; $boards = 1..$screens | ForEach-Object { , (Get-Box $o "Screen $_  *") }
+        $c = $boards[1]; [Win]::Drag($o.Window, $c[0] + 0.5 * $c[2], $c[1] + 0.5 * $c[3], $c[0] + 0.5 * $c[2], $c[1] + 0.5 * $c[3]); 1..2 | ForEach-Object { [Win]::Wheel($o.Window, $c[0] + 0.5 * $c[2], $c[1] + 0.5 * $c[3], -1) }
+        Shoot $o 'all'; $apart = $boards[0][0] + $boards[0][2] -le $c[0] -or $c[0] + $c[2] -le $boards[0][0] -or $boards[0][1] + $boards[0][3] -le $c[1] -or $c[1] + $c[3] -le $boards[0][1]
+        Check 'all screens side by side' ($apart -and $c[2] -gt 50)
+        [Win]::Wheel($o.Window, $c[0] + 0.5 * $c[2], $c[1] + 0.5 * $c[3], 3)
+    }
+    Push-Part $o 'Settings'; Push-Part $o 'Light'; Push-Part $o 'Theme: Blue'; Push-Part $o 'Reduced'; Push-Part $o 'None'; Start-Sleep -Milliseconds 200; Shoot $o 'settings'
+    $a = [Win]::Shot($o.Window); $light = $a.GetPixel(5, 100); $a.Dispose(); Push-Part $o 'Settings'; Shoot $o 'light'
+    $null = Close-Window $o; $s = Get-Saved
+    Check 'light colors, kept for the next time' ($light.R -gt 220 -and $s -contains 'paper 1' -and $s -contains 'theme 2' -and $s -contains 'motion 2' -and $s -contains 'opening 2') $light.Name
+    if ($screens -gt 1) { $zoom = @($s -match '^zoom '); Check 'each screen keeps its own zoom' ($zoom[0] -ne $zoom[1]) ($zoom -join ', ') }
 
     # A zone is still in reach after its color was changed.
     New-Home 'zone' $file; $o = Open-Window; $null = Wait-Text $o '*Not on your desktop yet*'
@@ -143,7 +165,7 @@ try {
         $o = Open-Window
         $seen = Wait-Text $o 'ProgressBar|Reading the file'; $number = Get-Percent $o; $e = Get-Progress $o; $place = $(if ($e) { $e.Current.BoundingRectangle.ToString() }); Shoot $o 'reading'
         Check 'shows that it reads, without a number' ($seen -and $number -le 0)
-        Check 'reads a video' (Wait-Text $o '*Start of the 60 seconds*' 15000)
+        Check 'reads a video' (Wait-Text $o '*Section start*' 15000)
         Start-Sleep -Milliseconds 700; Check 'reading ends' (-not (Get-Progress $o))
         # The live preview: only while the window is in front. It is told so, nobody loses the focus.
         $reads = { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($o.Process.Id)" | Where-Object CommandLine -like '* film *') }
@@ -152,9 +174,21 @@ try {
         [Win]::Front($o.Window, $false); Start-Sleep -Milliseconds 500; $away = & $moves
         [Win]::Front($o.Window, $true); Start-Sleep -Milliseconds 700; $again = & $moves
         Check 'the preview plays, and stands while the window is behind' ($on -gt 0.002 -and $away -eq 0 -and $again -gt 0.002 -and @(& $reads).Count -eq 1) "$on, $away, $again"
-        Push-Part $o 'Live preview'; Start-Sleep -Milliseconds 500; $off = & $moves
-        Check 'live preview off: a still picture, nothing runs' ($off -eq 0 -and @(& $reads).Count -eq 0) $off
-        Push-Part $o 'Live preview'; Start-Sleep 1; $film = @(& $reads)[0].ProcessId
+        Push-Part $o 'Pause the preview'; Start-Sleep -Milliseconds 500; $off = & $moves
+        $p = Get-Process -Id @(& $reads)[0].ProcessId; $a = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 1; $p.Refresh(); $used = $p.TotalProcessorTime.TotalMilliseconds - $a
+        Check 'paused: a still picture, nothing works' ($off -eq 0 -and $used -lt 20) "$off, $used ms"
+        # The timeline: looking around, then the section by its hands, the buttons and the keyboard.
+        $t = Get-Box $o 'Section start'; $e = Get-Box $o 'Section end'; $strip = $t[0] + $t[2]; $wide = (Get-Box $o 'Section end')[0] - $strip; $length = Get-Number $o 'Section end' 'Maximum'; $second = $wide / (Get-Number $o 'Section end')
+        $from = $strip + 5 * $second; $a = [Win]::Shot($o.Window); [Win]::Drag($o.Window, $from, $t[1] + 45, $strip + 40 * $second, $t[1] + 45); Start-Sleep 1; $b = [Win]::Shot($o.Window)
+        $at = Get-Number $o 'Position'; Check 'the timeline shows the place under the hand' ([math]::Abs($at - 40) -lt 0.5 -and [Win]::Differ($a, $b) -gt 0.01) "$at s"; $a.Dispose(); $b.Dispose()
+        [Win]::Wheel($o.Window, $from, $t[1] + 45, -1); $next = Get-Number $o 'Position'; Check 'the wheel goes on by a second' ([math]::Abs($next - $at - 1) -lt 0.1) "$next s"
+        Push-Part $o 'Section ends here'; $end = Get-Number $o 'Section end'; Check 'a section ends where one looks' ([math]::Abs($end - $next) -lt 0.1) "$end s"
+        $h = Get-Box $o 'Section start'; [Win]::Drag($o.Window, $h[0] + 6, $h[1] + 30, $h[0] + 6 + 10 * $second, $h[1] + 30); $start = Get-Number $o 'Section start'; Check 'a hand moves the start' ([math]::Abs($start - 10) -lt 0.5) "$start s"
+        $h = Get-Box $o 'Section'; [Win]::Drag($o.Window, $h[0] + 20, $h[1] + 6, $h[0] + 20 + 5 * $second, $h[1] + 6); $s = (Get-Number $o 'Section start'), (Get-Number $o 'Section end'); Check 'the bar moves the section' ([math]::Abs($s[0] - $start - 5) -lt 0.5 -and [math]::Abs($s[1] - $end - 5) -lt 0.5) ($s -join ' to '); Shoot $o 'section'
+        Push-Part $o 'Full length'; $s = (Get-Number $o 'Section start'), (Get-Number $o 'Section end'); Check 'full length' ($s[0] -eq 0 -and [math]::Abs($s[1] - $length) -lt 0.1 -and $length -gt 60) ($s -join ' to ')
+        Push-Part $o 'Undo'; Push-Part $o 'Reset'; $s = (Get-Number $o 'Section start'), (Get-Number $o 'Section end'); Check 'reset brings the usual section back' ($s[0] -eq 0 -and $s[1] -eq 60 -and -not (Get-Part $o 'Reset').Current.IsEnabled) ($s -join ' to ')
+        Push-Part $o 'Play the preview'; Start-Sleep 1; Check 'plays again' ((& $moves) -gt 0.002)
+        $film = @(& $reads)[0].ProcessId
         Push-Part $o 'Apply'; $t = [Diagnostics.Stopwatch]::StartNew()
         while (($number = Get-Percent $o) -lt 2 -and $t.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 50 }
         $busy = $number -ge 2; Shoot $o 'busy'
@@ -180,7 +214,6 @@ try {
     Check 'applies' (Wait-Text $o '*This is on your desktop*' 20000) ((Get-Names $o) -like '*desktop*')
     $made = @(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw')
     Check 'one wallpaper per screen' ($made.Count -eq $screens -and [Win]::Owner() -ne 0) $made.Count
-    Push-Part $o 'More settings'
     $r = $null
     $slider = $o.Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Slider))) | Where-Object { $_.Current.Name -eq 'Dimming' }
     $null = $slider.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern, [ref]$r); $r.SetValue(50)
@@ -189,12 +222,12 @@ try {
     $again = Wait-Text $o '*This is on your desktop*' 5000
     $same = @(Get-ChildItem $env:LETTERPANE_HOME -Filter '*.lpw')
     Check 'dimming needs no new conversion' ($changed -and $again -and (Compare-Object $made.Name $same.Name) -eq $null)
-    Push-Part $o 'Start with Windows'
+    Push-Part $o 'Settings'; Push-Part $o 'Start with Windows'
     $key = 'HKCU:\Software\Letterpane-Test'
     $entry = (Get-ItemProperty $key).Letterpane
     Push-Part $o 'Start with Windows'
     Check 'start with Windows on and off' ($entry -eq "`"$exe`" start" -and -not (Get-ItemProperty $key).Letterpane) $entry
-    Remove-Item $key
+    Remove-Item $key; Push-Part $o 'Settings'
     $second = Start-Process $exe -PassThru; $null = $second.Handle
     Check 'only one window' ($second.WaitForExit(3000) -and $second.ExitCode -eq 0 -and -not $o.Process.HasExited)
 

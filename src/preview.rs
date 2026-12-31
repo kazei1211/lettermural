@@ -71,7 +71,9 @@ pub fn send_size(out: &mut impl Write, size: (usize, usize)) -> io::Result<()> {
     out.write_all(&(size.1 as u32).to_le_bytes())
 }
 
-pub fn send_picture(out: &mut impl Write, f: &Samples) -> io::Result<()> {
+/// `time`: seconds from the beginning of the video.
+pub fn send_picture(out: &mut impl Write, time: f64, f: &Samples) -> io::Result<()> {
+    out.write_all(&time.to_le_bytes())?;
     send_points(out, f)?;
     out.flush()
 }
@@ -83,6 +85,12 @@ pub fn receive_size(from: &mut impl Read) -> Option<(usize, usize)> {
         |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap_or_default()) as usize;
     let size = (number(4), number(8));
     (&head[..4] == FILM && fits(size)).then_some(size)
+}
+
+pub fn receive_picture(from: &mut impl Read, size: (usize, usize)) -> Option<(f64, Points)> {
+    let mut time = [0; 8];
+    from.read_exact(&mut time).ok()?;
+    Some((f64::from_le_bytes(time), Points::receive(from, size)?))
 }
 
 fn fits((width, height): (usize, usize)) -> bool {
@@ -313,6 +321,7 @@ impl Brush {
             rows,
             shape,
             focus: wall.focus,
+            zoom: wall.zoom,
         };
         let seen = wall.visible(screen);
         let survey: Vec<Samples> = source
@@ -438,14 +447,14 @@ mod tests {
         };
         let mut sent = Vec::new();
         send_size(&mut sent, (4, 4)).unwrap();
-        send_picture(&mut sent, &picture(0.0)).unwrap();
-        send_picture(&mut sent, &picture(1.0)).unwrap();
+        send_picture(&mut sent, 1.5, &picture(0.0)).unwrap();
+        send_picture(&mut sent, 2.5, &picture(1.0)).unwrap();
         let mut from = &sent[..];
         let size = receive_size(&mut from).unwrap();
         assert_eq!(size, (4, 4));
-        let mut next = || Points::receive(&mut from, size).map(|p| p.color_at(0.5, 0.5));
-        assert_eq!(next(), Some([0, 0, 0]));
-        assert_eq!(next(), Some([255, 0, 0]));
+        let mut next = || receive_picture(&mut from, size).map(|(t, p)| (t, p.color_at(0.5, 0.5)));
+        assert_eq!(next(), Some((1.5, [0, 0, 0])));
+        assert_eq!(next(), Some((2.5, [255, 0, 0])));
         assert_eq!(next(), None);
         // Sizes that nothing sends are refused before memory is taken for them.
         for size in [(0, 4), (4, 6), (1 << 20, 4)] {

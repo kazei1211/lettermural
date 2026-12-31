@@ -1,7 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
-import { Ink, Seen, Words, Stamp, Key-button, Label, Choice, Slide, Check, Colors-row, Picker } from "parts.slint";
+import { Ink, Seen, Words, Stamp, Key-button, Label, Choice, Slide, Check, Colors-row, Picker, Timeline } from "parts.slint";
 
 export struct Frame { x: float, y: float, w: float, h: float }
+
+// One screen when all are shown.
+export struct Board { x: length, y: length, w: length, h: length, name: string, on: bool, filled: bool, picture: image }
 
 export { Ink }
 
@@ -11,7 +14,7 @@ export component Main inherits Window {
     background: Ink.bg;
     default-font-family: "Consolas";
     default-font-size: 14px;
-    min-width: 760px;
+    min-width: 860px;
     min-height: 520px;
     preferred-width: 1180px;
     preferred-height: 800px;
@@ -21,6 +24,12 @@ export component Main inherits Window {
     in property <bool> same;
     callback go-screen(int);
     callback set-same();
+    in property <bool> overview;
+    in property <[Board]> boards;
+    callback choose-board(int);
+    // Notches of the wheel and where the pointer is.
+    callback zoom(float, float, float);
+    in property <int> zoom-percent: 100;
 
     in property <bool> loaded;
     in property <bool> loading;
@@ -60,19 +69,29 @@ export component Main inherits Window {
     in property <float> dim;
     in property <bool> video;
     in property <int> speed;
-    in property <float> begin;
-    in property <float> start-most;
-    in property <string> start-text;
-    in property <bool> live;
-    callback set-live();
+    in property <bool> playing;
+    // The preview stands where the hand put it.
+    in property <bool> held;
+    in property <[image]> thumbs;
+    in property <float> length;
+    in property <float> from;
+    in property <float> to;
+    in-out property <float> at;
+    in property <bool> full;
+    in property <string> section;
+    callback play();
+    callback look-at(float);
+    callback set-from(float);
+    callback set-to(float);
+    callback shift(float);
+    callback cut-done();
+    callback set-full();
     callback set-letters(int);
     callback set-size(int);
     callback set-mode(int);
     callback set-contrast(float);
     callback set-dim(float);
     callback set-speed(int);
-    callback set-start(float);
-    callback start-done();
 
     // 0 moves the picture, 1 picks a color, 2 draws a zone.
     in property <int> tool;
@@ -104,10 +123,20 @@ export component Main inherits Window {
 
     in property <[color]> themes;
     in property <[string]> theme-names;
-    in property <color> theme;
+    in property <int> theme;
+    in property <int> paper;
+    in property <int> opening;
+    in property <int> motion;
+    in property <bool> live;
+    in property <string> version;
     in property <bool> autostart;
-    callback set-theme(color);
+    callback set-theme(int);
+    callback set-paper(int);
+    callback set-opening(int);
+    callback set-motion(int);
     callback set-autostart();
+    // The news, or the page of the program.
+    callback browse(bool);
 
     in property <string> status;
     in property <bool> trouble;
@@ -116,8 +145,13 @@ export component Main inherits Window {
     callback apply();
     callback cancel();
     callback undo();
+    in property <bool> can-reset;
+    callback reset();
 
-    property <bool> more;
+    // No room for the section beside its buttons.
+    property <bool> narrow;
+    // The settings of the window itself are shown.
+    property <bool> page;
     property <bool> mixing;
     property <int> seen: Seen.count;
     changed seen => {
@@ -133,19 +167,19 @@ export component Main inherits Window {
         key-pressed(event) => {
             if (event.modifiers.control && event.text == "o") { root.open(); return accept; }
             if (event.modifiers.control && event.text == "z") { root.undo(); return accept; }
-            if (event.text == Key.Escape) { root.set-tool(0); return accept; }
+            if (event.text == Key.Escape) { if (root.page) { root.page = false; } else { root.set-tool(0); } return accept; }
             reject
         }
         VerticalLayout {
             visible: !root.covered || root.opens;
             HorizontalLayout {
-                height: 72px;
+                height: 64px;
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 24px;
                 Words { text: "LETTERPANE"; color: Ink.accent; font-size: 20px; font-weight: 700; accessible-role: text; }
                 Rectangle { horizontal-stretch: 1; }
-                if root.screens.length > 1: VerticalLayout {
+                if root.screens.length > 2 && !root.page: VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
                     Choice {
@@ -156,7 +190,30 @@ export component Main inherits Window {
                         chosen(i) => { root.go-screen(i); }
                     }
                 }
-                if root.screens.length > 1: VerticalLayout {
+                VerticalLayout {
+                    alignment: center;
+                    Key-button { text: "Settings"; on: root.page; clicked => { root.page = !root.page; } }
+                }
+            }
+            Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+            visible: !root.page;
+            HorizontalLayout {
+                padding-left: 32px;
+                padding-right: 32px;
+                padding-bottom: 8px;
+                spacing: 24px;
+                Words {
+                    horizontal-stretch: 1;
+                    text: root.status;
+                    color: root.trouble ? Ink.danger : Ink.muted;
+                    wrap: word-wrap;
+                    max-lines: 3;
+                    overflow: elide;
+                    accessible-role: text;
+                }
+                if root.screens.length > 2: VerticalLayout {
                     alignment: center;
                     Check { text: "Same on all screens"; on: root.same; toggled => { root.set-same(); } }
                 }
@@ -168,15 +225,16 @@ export component Main inherits Window {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 12px;
+                    padding-bottom: 12px;
                     stage := Rectangle {
                         vertical-stretch: 1;
                         horizontal-stretch: 1;
                         min-width: 300px;
-                        min-height: 200px;
+                        min-height: 150px;
                         // Where the preview lies, with the original below or beside it.
                         property <length> at-x: (self.width - root.picture-w - (root.original-below ? 0px : 12px + max(64px, root.original-w))) / 2;
                         property <length> at-y: (self.height - root.picture-h - (root.original-below ? 12px + root.original-h : 0px)) / 2;
-                        changed width => { root.resized(); }
+                        changed width => { root.narrow = root.width < 1040px; root.resized(); }
                         changed height => { root.resized(); }
                         if !root.loaded || root.dropping: Rectangle {
                             // While a file is read, where the preview will be.
@@ -206,19 +264,21 @@ export component Main inherits Window {
                                 }
                             }
                         }
-                        if root.loaded && !root.dropping: view := Rectangle {
+                        if root.loaded && !root.dropping && !root.overview: view := Rectangle {
                             x: stage.at-x;
                             y: stage.at-y;
                             width: root.picture-w;
                             height: root.picture-h;
                             accessible-role: image;
-                            accessible-label: "Preview of the wallpaper. Arrow keys " + (root.tool == 2 ? "move the zone, with Shift they change its size, Enter ends." : "choose the visible part.");
+                            accessible-label: "Preview of the wallpaper. Arrow keys " + (root.tool == 2 ? "move the zone, with Shift they change its size, Enter ends." : "choose the visible part, plus and minus zoom.");
                             hands := FocusScope {
                                 key-pressed(event) => {
                                     if (event.text == Key.LeftArrow) { root.arrow(-1, 0, event.modifiers.shift); return accept; }
                                     if (event.text == Key.RightArrow) { root.arrow(1, 0, event.modifiers.shift); return accept; }
                                     if (event.text == Key.UpArrow) { root.arrow(0, -1, event.modifiers.shift); return accept; }
                                     if (event.text == Key.DownArrow) { root.arrow(0, 1, event.modifiers.shift); return accept; }
+                                    if (event.text == "+" || event.text == "=") { root.zoom(1, 0.5, 0.5); return accept; }
+                                    if (event.text == "-") { root.zoom(-1, 0.5, 0.5); return accept; }
                                     if (event.text == Key.Return) { root.set-tool(0); return accept; }
                                     reject
                                 }
@@ -272,13 +332,14 @@ export component Main inherits Window {
                                     }
                                 }
                                 moved => { root.pointer(1, self.mouse-x / self.width, self.mouse-y / self.height); }
+                                scroll-event(e) => { root.zoom(e.delta-y / 60px, self.mouse-x / self.width, self.mouse-y / self.height); accept }
                             }
                             if hands.has-focus: Rectangle {
                                 x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
                                 border-width: 2px; border-color: Ink.text;
                             }
                         }
-                        if root.loaded && !root.dropping: Rectangle {
+                        if root.loaded && !root.dropping && !root.overview: Rectangle {
                             x: stage.at-x + (root.original-below ? 0px : root.picture-w + 12px);
                             y: stage.at-y + (root.original-below ? root.picture-h + 12px : 0px);
                             width: root.original-w;
@@ -295,6 +356,54 @@ export component Main inherits Window {
                                 color: Ink.muted;
                                 accessible-role: none;
                                 accessible-label: "";
+                            }
+                        }
+                        for b[i] in root.overview && root.loaded && !root.dropping ? root.boards : []: Rectangle {
+                            x: b.x; y: b.y; width: b.w; height: b.h;
+                            background: Ink.surface;
+                            accessible-role: image;
+                            accessible-label: "Screen " + b.name + ". Arrow keys choose the visible part, plus and minus zoom.";
+                            keys := FocusScope {
+                                changed has-focus => { if (self.has-focus) { root.choose-board(i); } }
+                                key-pressed(event) => {
+                                    if (event.text == Key.LeftArrow) { root.arrow(-1, 0, false); return accept; }
+                                    if (event.text == Key.RightArrow) { root.arrow(1, 0, false); return accept; }
+                                    if (event.text == Key.UpArrow) { root.arrow(0, -1, false); return accept; }
+                                    if (event.text == Key.DownArrow) { root.arrow(0, 1, false); return accept; }
+                                    if (event.text == "+" || event.text == "=") { root.zoom(1, 0.5, 0.5); return accept; }
+                                    if (event.text == "-") { root.zoom(-1, 0.5, 0.5); return accept; }
+                                    reject
+                                }
+                            }
+                            if b.filled: Image { width: 100%; height: 100%; source: b.picture; image-fit: fill; }
+                            if !b.filled: Words { text: "No picture yet"; color: Ink.muted; width: parent.width; horizontal-alignment: center; overflow: elide; }
+                            Rectangle { border-width: b.on ? 2px : 1px; border-color: b.on ? Ink.accent : Ink.divider; }
+                            Rectangle {
+                                x: 0px; y: 0px;
+                                width: min(parent.width, label.preferred-width + 16px);
+                                height: 24px;
+                                clip: true;
+                                background: b.on ? Ink.accent : Ink.surface;
+                                label := Text { text: b.name; color: b.on ? Ink.bg : Ink.text; font-size: 13px; font-weight: 700; }
+                            }
+                            TouchArea {
+                                mouse-cursor: move;
+                                pointer-event(e) => {
+                                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                        keys.focus();
+                                        root.choose-board(i);
+                                        root.pointer(0, self.mouse-x / self.width, self.mouse-y / self.height);
+                                    }
+                                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                                        root.pointer(2, self.mouse-x / self.width, self.mouse-y / self.height);
+                                    }
+                                }
+                                moved => { root.pointer(1, self.mouse-x / self.width, self.mouse-y / self.height); }
+                                scroll-event(e) => { root.choose-board(i); root.zoom(e.delta-y / 60px, self.mouse-x / self.width, self.mouse-y / self.height); accept }
+                            }
+                            if keys.has-focus: Rectangle {
+                                x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+                                border-width: 2px; border-color: Ink.text;
                             }
                         }
                         // Lies on the preview, because that is what has to wait.
@@ -345,8 +454,26 @@ export component Main inherits Window {
                         if root.loaded && !root.loading: Words {
                             horizontal-stretch: 1;
                             overflow: elide;
-                            text: root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : root.mode == 2 && root.zones.length > 0 ? "Drag the zone, its edges or the picture." : "Drag to choose the visible part.";
+                            text: root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : root.mode == 2 && root.zones.length > 0 && !root.overview ? "Drag the zone, its edges or the picture. The wheel zooms." : root.video && root.narrow ? "Section " + root.section : "Drag to choose the visible part, the wheel zooms.";
                         }
+                        if root.loaded && !root.loading: Words { text: "Zoom " + root.zoom-percent + " %"; color: Ink.muted; }
+                    }
+                    if root.video: Timeline {
+                        pictures: root.thumbs; length: root.length;
+                        from: root.from; to: root.to; at: root.at;
+                        look(t) => { root.look-at(t); }
+                        set-from(t) => { root.set-from(t); }
+                        set-to(t) => { root.set-to(t); }
+                        shift(t) => { root.shift(t); }
+                        done => { root.cut-done(); }
+                    }
+                    if root.video: HorizontalLayout {
+                        spacing: 8px;
+                        Key-button { text: root.playing ? "Pause" : "Play"; name: root.playing ? "Pause the preview" : "Play the preview"; min-width: 68px; enabled: root.length > 0; clicked => { root.play(); } }
+                        Key-button { text: "Start here"; name: "Section starts here"; enabled: root.length > 0; clicked => { root.set-from(root.at); root.cut-done(); } }
+                        Key-button { text: "End here"; name: "Section ends here"; enabled: root.length > 0; clicked => { root.set-to(root.at); root.cut-done(); } }
+                        Key-button { text: "Full length"; on: root.full; enabled: root.length > 0; clicked => { root.set-full(); } }
+                        if !root.narrow: Words { text: root.section; color: Ink.muted; horizontal-stretch: 1; min-width: 0px; horizontal-alignment: right; overflow: elide; accessible-label: "Section " + root.section; }
                     }
                 }
                 Rectangle {
@@ -370,21 +497,6 @@ export component Main inherits Window {
                         padding-right: 32px;
                         padding-bottom: 12px;
                         spacing: 24px;
-                        if root.loaded: HorizontalLayout {
-                            spacing: 12px;
-                            Words { text: root.file; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
-                            Key-button { text: "Choose file…"; clicked => { root.open(); } }
-                        }
-                        if root.loaded && root.start-most > 0: VerticalLayout {
-                            Label { text: "Start of the 60 seconds"; Words { text: root.start-text; color: Ink.muted; } }
-                            Slide {
-                                name: "Start of the 60 seconds";
-                                high: root.start-most; value: root.begin;
-                                moved(v) => { root.set-start(v); }
-                                done => { root.start-done(); }
-                            }
-                        }
-                        if root.loaded && root.video: Check { text: "Live preview"; on: root.live; toggled => { root.set-live(); } }
                         if root.loaded: VerticalLayout {
                             Label { text: "Characters"; }
                             Choice { name: "Characters"; texts: ["ASCII", "Blocks", "Dots"]; current: root.letters; chosen(i) => { root.set-letters(i); } }
@@ -460,26 +572,70 @@ export component Main inherits Window {
                             Label { text: "Contrast"; Words { text: round(root.contrast) + " %"; color: Ink.muted; } }
                             Slide { name: "Contrast"; low: 50; high: 250; step: 5; value: root.contrast; moved(v) => { root.set-contrast(v); } }
                         }
-                        HorizontalLayout {
-                            alignment: start;
-                            Key-button { text: root.more ? "Fewer settings" : "More settings"; clicked => { root.more = !root.more; } }
-                        }
-                        if root.more && root.loaded: VerticalLayout {
+                        if root.loaded: VerticalLayout {
                             Label { text: "Dimming"; more: "Darkens the wallpaper so that the desktop icons stay readable. Applies to all screens."; Words { text: round(root.dim) + " %"; color: Ink.muted; } }
                             Slide { name: "Dimming"; high: 90; step: 5; value: root.dim; moved(v) => { root.set-dim(v); } }
                         }
-                        if root.more && root.loaded && root.video: VerticalLayout {
+                        if root.loaded && root.video: VerticalLayout {
                             Label { text: "Pictures per second"; }
                             Choice { name: "Pictures per second"; texts: ["15", "10, saves power"]; current: root.speed; chosen(i) => { root.set-speed(i); } }
                         }
-                        if root.more: VerticalLayout {
-                            Label { text: "Color of this window"; }
-                            Colors-row { name: "Color of this window"; ready: root.themes; names: root.theme-names; value: root.theme; free: false; chosen(c) => { root.set-theme(c); } }
-                        }
-                        if root.more: Check { text: "Start with Windows"; on: root.autostart; toggled => { root.set-autostart(); } }
                     }
                 }
                 }
+            }
+            }
+            if root.page: ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.width;
+                VerticalLayout {
+                    alignment: start;
+                    padding-left: 32px;
+                    padding-top: 6px;
+                    padding-bottom: 24px;
+                    HorizontalLayout {
+                        alignment: start;
+                        VerticalLayout {
+                            width: min(560px, root.width - 64px);
+                            spacing: 24px;
+                            Words { text: "This changes only the window, not the wallpaper."; color: Ink.muted; }
+                            VerticalLayout {
+                                Label { text: "Appearance"; }
+                                Choice { name: "Appearance"; texts: ["Dark", "Light", "As Windows"]; current: root.paper; chosen(i) => { root.set-paper(i); } }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Label { text: "Theme"; more: "Red is the color of Letterpane, White has no color. The others are pairs from the Dictionary of Color Combinations by Sanzo Wada, 1933. Their colors are adjusted where needed so that everything stays readable."; Words { text: root.theme-names[root.theme]; color: Ink.muted; } }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Colors-row { name: "Theme"; ready: root.themes; names: root.theme-names; current: root.theme; free: false; picked(i) => { root.set-theme(i); } }
+                                }
+                            }
+                            VerticalLayout {
+                                Label { text: "Startup"; }
+                                Check { text: "Start with Windows"; on: root.autostart; toggled => { root.set-autostart(); } }
+                                Label { text: "Opening"; }
+                                Choice { name: "Opening"; texts: ["Short", "Full", "None"]; current: root.opening; chosen(i) => { root.set-opening(i); } }
+                            }
+                            VerticalLayout {
+                                Label { text: "Animations"; more: "Reduced shows no opening and no moving tiles, and videos in the preview stand until you press Play. The wallpaper itself always moves."; }
+                                Choice { name: "Animations"; texts: ["As Windows", "On", "Reduced"]; current: root.motion; chosen(i) => { root.set-motion(i); } }
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                Label { text: "About"; more: "Letterpane never goes online. These buttons open its page on GitHub in your browser."; }
+                                Words { text: "Letterpane " + root.version + ", free software under the GPL 3"; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Key-button { text: "Check for updates"; clicked => { root.browse(true); } }
+                                    Key-button { text: "GitHub"; clicked => { root.browse(false); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
             Rectangle { height: 1px; background: Ink.divider; }
             HorizontalLayout {
@@ -487,18 +643,15 @@ export component Main inherits Window {
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 16px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
+                Words { text: root.loaded ? root.file : ""; overflow: elide; horizontal-stretch: 1; min-width: 60px; max-width: self.preferred-width; accessible-label: root.file; }
+                if root.loaded: VerticalLayout {
                     alignment: center;
-                    spacing: 8px;
-                    Words {
-                        text: root.status;
-                        color: root.trouble ? Ink.danger : Ink.muted;
-                        wrap: word-wrap;
-                        max-lines: 3;
-                        overflow: elide;
-                        accessible-role: text;
-                    }
+                    Key-button { text: "Choose file…"; clicked => { root.open(); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.loaded: VerticalLayout {
+                    alignment: center;
+                    Key-button { text: "Reset"; enabled: root.can-reset; clicked => { root.reset(); } }
                 }
                 VerticalLayout {
                     alignment: center;

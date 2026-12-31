@@ -64,8 +64,16 @@ impl Turn {
 
 /// The part of a stored picture that fills an area of shape `width / height`.
 /// `focus` (0 to 1 each way) says which part stays visible, `pixel` is the
-/// width of a stored pixel relative to its height.
-pub fn fill(stored: (f64, f64), pixel: f64, turn: Turn, shape: f64, focus: (f64, f64)) -> Crop {
+/// width of a stored pixel relative to its height, `zoom` (1 or more) takes a part
+/// that much smaller.
+pub fn fill(
+    stored: (f64, f64),
+    pixel: f64,
+    turn: Turn,
+    shape: f64,
+    focus: (f64, f64),
+    zoom: f64,
+) -> Crop {
     let real = (stored.0 * pixel, stored.1);
     let (w, h) = turn.size(real);
     let (cw, ch) = if w / h > shape {
@@ -73,6 +81,7 @@ pub fn fill(stored: (f64, f64), pixel: f64, turn: Turn, shape: f64, focus: (f64,
     } else {
         (w, w / shape)
     };
+    let (cw, ch) = (cw / zoom, ch / zoom);
     let (x, y) = turn.size(((w - cw) * focus.0, (h - ch) * focus.1));
     let (cw, ch) = turn.size((cw, ch));
     let x = if turn.flip_x { real.0 - x - cw } else { x };
@@ -238,7 +247,7 @@ mod tests {
             );
             // The left column of the upright picture, cut out before turning.
             let (sw, sh) = turn.size((3.0, 2.0));
-            let crop = fill((sw, sh), 1.0, turn, 0.5, (0.0, 0.0));
+            let crop = fill((sw, sh), 1.0, turn, 0.5, (0.0, 0.0), 1.0);
             let small = shrink(stored, sw as usize, crop, turn.size((1, 2)));
             assert_eq!(
                 turn.upright(&small, (1, 2)),
@@ -252,7 +261,7 @@ mod tests {
     #[test]
     fn fills_and_keeps_the_chosen_part() {
         let up = Turn::default();
-        let crop = |focus| fill((1920.0, 1080.0), 1.0, up, 1.0, focus);
+        let crop = |focus| fill((1920.0, 1080.0), 1.0, up, 1.0, focus, 1.0);
         assert_eq!(
             crop((0.5, 0.5)),
             Crop {
@@ -265,7 +274,7 @@ mod tests {
         assert_eq!(crop((1.0, 0.0)).x, 840.0);
         // Pixels twice as wide as high: 960 stored are 1920 shown.
         assert_eq!(
-            fill((960.0, 1080.0), 2.0, up, 1920.0 / 1080.0, (0.5, 0.5)).w,
+            fill((960.0, 1080.0), 2.0, up, 1920.0 / 1080.0, (0.5, 0.5), 1.0).w,
             960.0
         );
     }

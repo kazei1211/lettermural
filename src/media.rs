@@ -38,6 +38,7 @@ pub struct Want {
     /// Width divided by height of the whole grid on the screen.
     pub shape: f64,
     pub focus: (f64, f64),
+    pub zoom: f64,
 }
 
 /// A picture shrunk to the grid, all values from 0 to 1.
@@ -121,6 +122,7 @@ pub fn picture(path: &Path, kind: Kind, want: &dyn Fn((f64, f64)) -> Want) -> Re
             turn,
             want.shape,
             want.focus,
+            want.zoom,
         );
         let upright = (want.cols * 2, want.rows * 4);
         let mut shrink = Shrink::<4>::new(crop, width, turn.size(upright));
@@ -368,6 +370,11 @@ impl Video {
         }
     }
 
+    /// When the picture `step` stopped at begins.
+    pub fn time(&self) -> i64 {
+        self.shown.as_ref().map_or(0, |s| s.time)
+    }
+
     fn read(&mut self) -> Result<()> {
         while self.next.is_none() && !self.ended {
             let due = Duration::from_secs_f64(self.decoded / self.pace);
@@ -444,6 +451,7 @@ impl Video {
             turn,
             want.shape,
             want.focus,
+            want.zoom,
         );
         let fine = (want.cols * 2, want.rows * 4);
         let coarse = (want.cols, want.rows);

@@ -1,54 +1,50 @@
 //! The settings window: choose a file, adjust, apply. Files are opened only by
 //! other processes (`look` and `convert`); this one paints the preview.
 
+use crate::colors::{self, Paper};
 use crate::glyphs::Set;
 use crate::letters::Rgb;
 use crate::play::Result;
 use crate::preview::{self, Brush, Points, Source};
 use crate::settings::{
-    self, CELLS, MAX_ZONES, MOST_TOLERANCE, Made, Mode, RED, Settings, Spot, Wall,
+    self, CELLS, MAX_ZONES, MOST_SECTION, MOST_TOLERANCE, MOST_ZOOM, Made, Mode, RED, SECTION,
+    Settings, Spot, Wall,
 };
 use crate::shrink::Crop;
 use crate::tiles::{self, Opening};
 use crate::{autostart, desktop};
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::window::Theme;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateMutexW};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 #[allow(clippy::all)]
 mod ui {
     slint::include_modules!();
 }
-use ui::{Frame, Ink, Main};
+use ui::{Board, Frame, Ink, Main};
 
-/// The ink of the window; every one is readable on its near-black.
-const THEMES: [(&str, Rgb); 5] = [
-    ("Red", RED),
-    ("Green", [0x3F, 0xCF, 0x7F]),
-    ("Blue", [0x5A, 0xA2, 0xFF]),
-    ("Violet", [0xB5, 0x8C, 0xFF]),
-    ("White", [0xF0, 0xEE, 0xEA]),
-];
 const ACCENTS: [(&str, Rgb); 5] = [
     ("Red", RED),
     ("Orange", [0xFF, 0x9A, 0x3C]),
@@ -56,6 +52,14 @@ const ACCENTS: [(&str, Rgb); 5] = [
     ("Blue", [0x3C, 0x7D, 0xFF]),
     ("Violet", [0xA6, 0x6C, 0xFF]),
 ];
+const HOME_PAGE: PCWSTR = w!("https://github.com/kazei1211/Letterpane");
+const NEWS_PAGE: PCWSTR = w!("https://github.com/kazei1211/Letterpane/releases");
+/// Pictures in the timeline.
+const THUMBS: usize = 12;
+/// Seconds of the shortest part of a video that can be chosen.
+const LEAST_SECTION: f64 = 1.0;
+/// Pixels between the screens when all are shown.
+const BETWEEN: f32 = 8.0;
 const UNDO_STEPS: usize = 50;
 const MIN_ZONE: f32 = 0.02;
 /// How near to the side of a zone a press holds the side, in pixels.
@@ -69,8 +73,8 @@ const LEAST: Duration = Duration::from_millis(400);
 /// Work with a known share that took longer ends with a word.
 const LONG: Duration = Duration::from_secs(1);
 
-/// What the preview shows: the file and where a video starts.
-type Key = (PathBuf, u64);
+/// What was read: the file, and start and length of the part that plays.
+type Key = (PathBuf, u64, u64);
 
 struct Job {
     source: Arc<Source>,
@@ -78,67 +82,66 @@ struct Job {
     screen: (usize, usize),
     dim: u32,
     size: (usize, usize),
-    /// Size of the original beside it.
-    small: (usize, usize),
+    /// Size of the original beside it; none if all screens are shown.
+    small: Option<(usize, usize)>,
     /// The film whose pictures are shown, if one plays or played.
     film: Option<u64>,
 }
 
 /// What the painting thread gets.
 enum Message {
-    Job(Job),
-    Picture(u64, Arc<Points>),
+    /// One for the chosen screen, or one for each.
+    Jobs(Vec<Option<Job>>),
+    /// With the number of the film and the time in the video.
+    Picture(u64, f64, Arc<Points>),
 }
 
-/// The video as it plays in the preview, read by its own limited process.
+/// The video of the preview, read by its own limited process, which waits as long as
+/// it is asked for nothing.
 struct Film {
     number: u64,
-    /// Which file from where, and pictures per second.
-    of: (Key, u8),
-    state: Arc<Reel>,
+    path: PathBuf,
+    say: mpsc::Sender<String>,
+    /// The last thing it was asked for.
+    said: String,
+    reel: Arc<Reel>,
 }
 
 #[derive(Default)]
 struct Reel {
-    /// Whether it runs, and whether it is over. While it stands nothing is
-    /// read, and the process waits.
-    runs: Mutex<(bool, bool)>,
-    changed: Condvar,
     child: Mutex<Option<Child>>,
     /// The picture that is seen, to pick colors from.
     seen: Mutex<Option<Arc<Points>>>,
 }
 
 impl Film {
-    fn new(number: u64, of: (Key, u8), jobs: mpsc::Sender<Message>) -> Self {
-        let state = Arc::new(Reel::default());
-        let film = Self {
-            number,
-            of: of.clone(),
-            state: state.clone(),
-        };
+    fn new(number: u64, path: PathBuf, jobs: mpsc::Sender<Message>) -> Self {
+        let reel = Arc::new(Reel::default());
+        let (say, wishes) = mpsc::channel();
+        let (its, from) = (reel.clone(), path.clone());
         // A film that cannot be read leaves the still picture.
-        std::thread::spawn(move || state.play(number, &of, &jobs));
-        film
+        std::thread::spawn(move || its.play(number, &from, wishes, &jobs));
+        Self {
+            number,
+            path,
+            say,
+            said: "stop".into(),
+            reel,
+        }
     }
 
-    fn run(&self, on: bool) {
-        if let Ok(mut runs) = self.state.runs.lock()
-            && runs.0 != on
-        {
-            runs.0 = on;
-            self.state.changed.notify_all();
+    fn ask(&mut self, wish: String) {
+        if wish != self.said {
+            let _ = self.say.send(wish.clone());
+            self.said = wish;
         }
     }
 }
 
 impl Drop for Film {
     fn drop(&mut self) {
-        if let Ok(mut runs) = self.state.runs.lock() {
-            runs.1 = true;
-            self.state.changed.notify_all();
-        }
-        self.state.kill();
+        // Not started yet: it ends by itself, as nobody can ask it any more.
+        self.reel.kill();
     }
 }
 
@@ -150,43 +153,110 @@ impl Reel {
         }
     }
 
-    /// Waits while the film stands. False when it is over.
-    fn goes_on(&self) -> bool {
-        let Ok(runs) = self.runs.lock() else {
-            return false;
-        };
-        self.changed
-            .wait_while(runs, |(on, over)| !*on && !*over)
-            .is_ok_and(|runs| !runs.1)
-    }
-
     fn play(
         &self,
         number: u64,
-        ((path, start), fps): &(Key, u8),
+        path: &Path,
+        wishes: mpsc::Receiver<String>,
         jobs: &mpsc::Sender<Message>,
     ) -> Option<()> {
-        if !self.goes_on() {
-            return None;
-        }
-        let start = f64::from_bits(*start).to_string();
-        let args = ["film", &path.to_string_lossy(), &start, &fps.to_string()];
-        let mut child = program(&args).ok()?.stderr(Stdio::null()).spawn().ok()?;
-        let mut out = child.stdout.take()?;
+        let first = wishes.recv().ok()?;
+        let mut child = program(&["film", &path.to_string_lossy()])
+            .ok()?
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let (mut out, mut asks) = (child.stdout.take()?, child.stdin.take()?);
         *self.child.lock().ok()? = Some(child);
+        std::thread::spawn(move || {
+            for wish in std::iter::once(first).chain(wishes) {
+                if writeln!(asks, "{wish}").is_err() {
+                    break;
+                }
+            }
+        });
         let size = preview::receive_size(&mut out);
         while let Some(size) = size
-            && self.goes_on()
-            && let Some(points) = Points::receive(&mut out, size)
+            && let Some((time, points)) = preview::receive_picture(&mut out, size)
         {
             let points = Arc::new(points);
             *self.seen.lock().ok()? = Some(points.clone());
-            if jobs.send(Message::Picture(number, points)).is_err() {
+            if jobs.send(Message::Picture(number, time, points)).is_err() {
                 break;
             }
         }
         self.kill();
         None
+    }
+}
+
+/// Small pictures of the whole video for the timeline.
+fn strip(number: u64, path: &Path) -> Option<()> {
+    let args = ["strip", &path.to_string_lossy(), &THUMBS.to_string()];
+    let mut child = program(&args).ok()?.stderr(Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let size = preview::receive_size(&mut out);
+    let mut at = 0;
+    while let Some(size) = size
+        && let Some((_, points)) = preview::receive_picture(&mut out, size)
+    {
+        let whole = Crop {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        let rgb = points.original(whole, size);
+        later(move |app| {
+            if app.film.as_ref().is_some_and(|f| f.number == number) && at < THUMBS {
+                app.thumbs.set_row_data(at, image(&rgb, size));
+            }
+        });
+        at += 1;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// What of the section is moved.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Start,
+    End,
+    Both,
+}
+
+/// The section after one of its ends, or all of it, was moved to a time. An end that
+/// meets the other one pushes the section along.
+fn cut(what: Cut, time: f64, (from, to): (f64, f64), length: f64) -> (f64, f64) {
+    let (long, least) = (to - from, LEAST_SECTION.min(length));
+    let last = length - least;
+    let time = (time * 10.0).round() / 10.0;
+    match what {
+        Cut::Both => {
+            let from = time.clamp(0.0, (length - long).max(0.0));
+            (from, from + long)
+        }
+        Cut::Start => {
+            let from = time.clamp(0.0, last);
+            let to = if from > to - least {
+                (from + long).min(length)
+            } else {
+                to.min(from + MOST_SECTION)
+            };
+            (from, to)
+        }
+        Cut::End => {
+            let to = time.clamp(least, length);
+            let from = if to < from + least {
+                (to - long).max(0.0)
+            } else {
+                from.max(to - MOST_SECTION)
+            };
+            (from, to)
+        }
     }
 }
 
@@ -327,7 +397,7 @@ struct Curtain {
 /// What moves in the window. The timer runs only while something does.
 struct Motion {
     timer: slint::Timer,
-    /// Windows' animation effects are off.
+    /// Reduced, see `stands`.
     still: bool,
     curtain: Option<Curtain>,
     wait: Option<Wait>,
@@ -337,6 +407,12 @@ struct App {
     ui: slint::Weak<Main>,
     s: Settings,
     screens: Vec<(usize, usize)>,
+    /// Where they lie on the desktop: left, top.
+    places: Vec<(i32, i32)>,
+    /// All of them are shown instead of the one with the number `now`.
+    overview: bool,
+    boards: Rc<VecModel<Board>>,
+    paper: Paper,
     now: usize,
     zone: usize,
     tool: i32,
@@ -349,10 +425,12 @@ struct App {
     /// Name and time of the last change: one drag is one step to undo.
     last: (&'static str, Instant),
     jobs: mpsc::Sender<Message>,
-    /// The live preview: wanted, and the film that plays.
-    live: bool,
+    /// The video of the preview, and how many there were.
     film: Option<Film>,
     films: u64,
+    thumbs: Rc<VecModel<slint::Image>>,
+    /// Seconds: the preview stands here instead of playing the section.
+    hold: Option<f64>,
     /// Whether the window is in front; behind others nothing plays.
     front: bool,
     apply: Option<Arc<Work>>,
@@ -422,9 +500,9 @@ fn reason(errors: Option<ChildStderr>) -> String {
     }
 }
 
-fn read(path: &Path, start: f64) -> std::result::Result<Source, String> {
+fn read(path: &Path, start: f64, long: f64) -> std::result::Result<Source, String> {
     let name = path.to_string_lossy();
-    let mut child = program(&["look", &name, &start.to_string()])
+    let mut child = program(&["look", &name, &start.to_string(), &long.to_string()])
         .and_then(|mut c| c.spawn())
         .map_err(|e| e.to_string())?;
     let source = child
@@ -438,6 +516,10 @@ fn read(path: &Path, start: f64) -> std::result::Result<Source, String> {
     let text = reason(errors);
     let _ = child.wait();
     source.ok_or(text)
+}
+
+fn key(wall: &Wall) -> Key {
+    (wall.path.clone(), wall.start.to_bits(), wall.long.to_bits())
 }
 
 fn slint_color([r, g, b]: Rgb) -> Color {
@@ -470,16 +552,185 @@ impl App {
         self.screens[self.now]
     }
 
-    fn key(&self) -> Key {
-        (self.wall().path.clone(), self.wall().start.to_bits())
+    fn read_already(&self, i: usize) -> bool {
+        let key = key(&self.s.walls[i]);
+        self.sources.iter().any(|(k, _)| *k == key)
+    }
+
+    /// The file of a screen. Another part of the same video will do until the right one
+    /// was read.
+    fn source_of(&self, i: usize) -> Option<Arc<Source>> {
+        let key = key(&self.s.walls[i]);
+        let exact = self.sources.iter().find(|(k, _)| *k == key);
+        let near = || self.sources.iter().rfind(|(k, _)| k.0 == key.0);
+        exact.or_else(near).map(|(_, s)| s.clone())
     }
 
     fn source(&self) -> Option<Arc<Source>> {
-        let key = self.key();
-        self.sources
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, s)| s.clone())
+        self.source_of(self.now)
+    }
+
+    /// Reading something the user waits for, not only another part of the same video.
+    fn waits(&self) -> bool {
+        let path = &self.wall().path;
+        self.reading
+            .as_ref()
+            .is_some_and(|k| k.0 != *path || self.source().is_none())
+    }
+
+    /// The part of the video that plays, from and to, and the length of the video.
+    fn section(&self) -> ((f64, f64), f64) {
+        let length = self.source().map_or(0.0, |s| s.length);
+        let from = self.wall().start.min((length - 0.1).max(0.0));
+        ((from, (from + self.wall().long).min(length)), length)
+    }
+
+    fn live(&self) -> bool {
+        self.s.config.live.unwrap_or(!self.motion.still)
+    }
+
+    /// The hand moves the section. The film follows it, the rest when it lets go.
+    fn cut(&mut self, what: Cut, time: f64) {
+        let (section, length) = self.section();
+        if length == 0.0 {
+            return;
+        }
+        self.remember("section");
+        let (from, to) = cut(what, time, section, length);
+        let wall = &mut self.s.walls[self.now];
+        (wall.start, wall.long) = (from, to - from);
+        self.stand(if what == Cut::End { to } else { from });
+        self.show();
+    }
+
+    fn stand(&mut self, at: f64) {
+        self.hold = Some(at);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_at(at as f32);
+        }
+    }
+
+    /// The hand let go of the timeline.
+    fn cut_done(&mut self) {
+        let ((from, to), _) = self.section();
+        let inside = |t| (from..=to).contains(&t);
+        // Looking outside of the section stands there until it is played again.
+        if self.live() && self.hold.is_some_and(inside) {
+            self.hold = None;
+        }
+        self.spread();
+        self.load();
+    }
+
+    /// The whole video, or the usual section if it is chosen already.
+    fn full(&mut self) {
+        self.remember("full");
+        let length = self.section().1;
+        let whole = self.is_full();
+        let wall = &mut self.s.walls[self.now];
+        wall.start = 0.0;
+        wall.long = if whole {
+            SECTION
+        } else {
+            length.clamp(SECTION, MOST_SECTION)
+        };
+        self.hold = None;
+        self.cut_done();
+    }
+
+    fn is_full(&self) -> bool {
+        let ((from, to), length) = self.section();
+        from == 0.0 && to >= length.min(MOST_SECTION)
+    }
+
+    /// Closer or further away; the place below the pointer stays there.
+    fn zoom(&mut self, by: f64, x: f64, y: f64) {
+        let zoom = self.wall().zoom * by;
+        let zoom = if zoom < 1.02 {
+            1.0
+        } else {
+            zoom.min(MOST_ZOOM)
+        };
+        if zoom == self.wall().zoom || self.source().is_none() {
+            return;
+        }
+        let screen = self.screen();
+        self.change("zoom", |w, _| {
+            let old = w.visible(screen);
+            w.zoom = zoom;
+            let new = w.visible(screen);
+            let to = |focus: f64, from: f64, old: f64, new: f64, at: f64| {
+                if new > 0.999 {
+                    focus
+                } else {
+                    ((from + at * (old - new)) / (1.0 - new)).clamp(0.0, 1.0)
+                }
+            };
+            w.focus = (
+                to(w.focus.0, old.x, old.w, new.w, x),
+                to(w.focus.1, old.y, old.h, new.h, y),
+            );
+        });
+    }
+
+    /// The look of a new wallpaper for the same files.
+    fn fresh(&self) -> (Vec<Wall>, u32) {
+        let new = |w: &Wall| Wall {
+            path: w.path.clone(),
+            shape: w.shape,
+            spots: vec![Spot {
+                pick: w.spots[0].pick,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        (
+            self.s.walls.iter().map(new).collect(),
+            Settings::default().dim,
+        )
+    }
+
+    fn reset(&mut self) {
+        self.last.0 = "";
+        self.remember("reset");
+        (self.s.walls, self.s.dim) = self.fresh();
+        (self.zone, self.tool, self.hold) = (0, 0, None);
+        self.load();
+    }
+
+    /// Takes over what was chosen for the window itself.
+    fn dress(&mut self) {
+        let config = &self.s.config;
+        self.motion.still = stands(config.motion);
+        let light = match config.paper {
+            2 => windows_is_light(),
+            paper => paper == 1,
+        };
+        self.paper = colors::paper(config.theme, light);
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (p, ink) = (&self.paper, ui.global::<Ink>());
+        ink.set_light(light);
+        ink.set_accent(slint_color(p.ink));
+        ink.set_bg(slint_color(p.back));
+        ink.set_surface(slint_color(p.surface));
+        ink.set_text(slint_color(p.tones[0]));
+        ink.set_muted(slint_color(p.muted));
+        ink.set_edge(slint_color(p.tones[5]));
+        ink.set_divider(slint_color(p.divider));
+        ink.set_hover(slint_color(p.hover));
+        ink.set_danger(slint_color(p.danger));
+        ui.set_themes(list(
+            (0..colors::PRESETS.len()).map(|i| slint_color(colors::paper(i, light).ink)),
+        ));
+        ui.window().with_winit_window(|w| {
+            w.set_theme(Some(if light { Theme::Light } else { Theme::Dark }));
+        });
+    }
+
+    fn configure(&mut self, f: impl FnOnce(&mut settings::Config)) {
+        f(&mut self.s.config);
+        self.dress();
+        self.show();
     }
 
     /// Changes the wallpaper of this screen, or of all if they are the same.
@@ -497,9 +748,10 @@ impl App {
             let model = self.wall().clone();
             for wall in &mut self.s.walls {
                 // Each screen has another shape, so each keeps its own part.
-                let focus = wall.focus;
+                let (focus, zoom) = (wall.focus, wall.zoom);
                 *wall = Wall {
                     focus,
+                    zoom,
                     ..model.clone()
                 };
             }
@@ -519,14 +771,15 @@ impl App {
 
     fn undo(&mut self) {
         if let Some(old) = self.past.pop() {
-            // What is on the desktop is not undone.
+            // What is on the desktop and how the window looks is not undone.
             let (shown, shown_dim) = (self.s.shown.clone(), self.s.shown_dim);
             self.s = Settings {
+                config: self.s.config.clone(),
                 shown,
                 shown_dim,
                 ..old
             };
-            (self.last.0, self.tool, self.trouble) = ("", 0, None);
+            (self.last.0, self.tool, self.trouble, self.hold) = ("", 0, None, None);
             self.load();
         }
     }
@@ -549,27 +802,30 @@ impl App {
     /// be read.
     fn open(&mut self, path: PathBuf) {
         self.trouble = None;
-        self.start_reading(path, 0.0, true);
+        self.start_reading((path, 0f64.to_bits(), SECTION.to_bits()), true);
         self.show();
     }
 
-    /// Reads the file of this screen if that has not happened yet.
+    /// Reads the files that are shown if that has not happened yet, one by one.
     fn load(&mut self) {
-        let (path, start) = (self.wall().path.clone(), self.wall().start);
-        if self.source().is_none() && !path.as_os_str().is_empty() {
-            self.start_reading(path, start, false);
-        } else {
-            self.reading = None;
+        let others = 0..if self.overview { self.screens.len() } else { 0 };
+        let missing = std::iter::once(self.now)
+            .chain(others)
+            .find(|i| !self.s.walls[*i].path.as_os_str().is_empty() && !self.read_already(*i));
+        match missing.map(|i| key(&self.s.walls[i])) {
+            Some(key) if self.reading.as_ref() == Some(&key) => {}
+            Some(key) => self.start_reading(key, false),
+            None => self.reading = None,
         }
         self.show();
     }
 
-    fn start_reading(&mut self, path: PathBuf, start: f64, new: bool) {
-        let key = (path.clone(), start.to_bits());
+    fn start_reading(&mut self, key: Key, new: bool) {
         self.reading = Some(key.clone());
         std::thread::spawn(move || {
+            let path = &key.0;
             let result = if path.is_file() {
-                read(&path, start)
+                read(path, f64::from_bits(key.1), f64::from_bits(key.2))
             } else {
                 Err("This file is no longer there. Choose it again or another one.".into())
             };
@@ -597,7 +853,7 @@ impl App {
             Ok(source) => {
                 let source = Arc::new(source);
                 self.sources.retain(|(k, _)| *k != key);
-                if self.sources.len() >= 3 {
+                if self.sources.len() > self.screens.len().max(3) {
                     self.sources.remove(0);
                 }
                 self.sources.push((key.clone(), source.clone()));
@@ -612,43 +868,63 @@ impl App {
                     };
                     repick(&mut spot, source.strongest());
                     let wall = &mut self.s.walls[self.now];
-                    (wall.path, wall.start, wall.focus) = (key.0, 0.0, (0.5, 0.5));
+                    (wall.path, wall.start, wall.long) = (key.0.clone(), 0.0, SECTION);
+                    (wall.focus, wall.zoom) = ((0.5, 0.5), 1.0);
                     wall.spots = vec![spot];
-                    (self.zone, self.tool) = (0, 0);
+                    (self.zone, self.tool, self.hold) = (0, 0, None);
                     if self.s.same {
-                        self.s.walls.iter_mut().for_each(|w| w.focus = (0.5, 0.5));
+                        let walls = self.s.walls.iter_mut();
+                        walls.for_each(|w| (w.focus, w.zoom) = ((0.5, 0.5), 1.0));
                     }
                 }
-                self.s.walls[self.now].shape = shape;
-                self.spread();
+                let walls = self.s.walls.iter_mut();
+                walls
+                    .filter(|w| w.path == key.0)
+                    .for_each(|w| w.shape = shape);
+                if new {
+                    self.spread();
+                }
+                return self.load();
             }
         }
         self.show();
     }
 
-    /// Starts, stops or ends the film, whatever fits now.
+    /// Starts or ends the film and tells it what to show, whatever fits now.
     fn play(&mut self) {
         let video = self.source().is_some_and(|s| s.length > 0.0);
-        let of = (video && self.live).then(|| (self.key(), self.wall().fps));
-        if self.film.as_ref().map(|f| &f.of) != of.as_ref() {
+        let path = video.then(|| self.wall().path.clone());
+        let ((from, to), _) = self.section();
+        if self.film.as_ref().map(|f| &f.path) != path.as_ref() {
             self.film = None;
-            if let Some(of) = of {
+            if let Some(path) = path {
                 self.films += 1;
-                self.film = Some(Film::new(self.films, of, self.jobs.clone()));
+                let number = self.films;
+                self.film = Some(Film::new(number, path.clone(), self.jobs.clone()));
+                self.thumbs.set_vec(vec![slint::Image::default(); THUMBS]);
+                std::thread::spawn(move || strip(number, &path));
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.set_at(self.hold.unwrap_or(from) as f32);
+                }
             }
         }
         // Stands still for a hand that picks a color, and does not compete with
         // the conversion.
-        let on = self.front && self.tool != 1 && self.apply.is_none() && self.reading.is_none();
-        if let Some(film) = &self.film {
-            film.run(on);
+        let on = self.front && self.tool != 1 && self.apply.is_none() && !self.waits();
+        let wish = match self.hold {
+            Some(at) => format!("at {at}"),
+            None if on && self.live() => format!("play {from} {to} {}", self.wall().fps),
+            None => "stop".into(),
+        };
+        if let Some(film) = &mut self.film {
+            film.ask(wish);
         }
     }
 
     /// The picture that is seen: of the film, or the still one.
     fn points(&self) -> Option<Arc<Points>> {
         let film = self.film.as_ref();
-        film.and_then(|f| f.state.seen.lock().ok()?.clone())
+        film.and_then(|f| f.reel.seen.lock().ok()?.clone())
             .or_else(|| self.source().map(|s| s.first().clone()))
     }
 
@@ -658,10 +934,15 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         let (source, wall) = (self.source(), self.wall());
         let selective = wall.mode == Mode::Selective;
-        ui.set_screen(self.now as i32);
+        ui.set_screen(if self.overview {
+            self.screens.len()
+        } else {
+            self.now
+        } as i32);
+        ui.set_overview(self.overview);
         ui.set_same(self.s.same);
         ui.set_loaded(source.is_some());
-        ui.set_loading(self.reading.is_some());
+        ui.set_loading(self.waits());
         ui.set_file(
             wall.path
                 .file_name()
@@ -677,11 +958,31 @@ impl App {
         ui.set_dim(self.s.dim as f32);
         ui.set_speed(i32::from(wall.fps < 15));
         let length = source.as_ref().map_or(0.0, |s| s.length);
-        ui.set_video(length > 0.0);
-        ui.set_live(self.live);
-        ui.set_begin(wall.start as f32);
-        ui.set_start_most((length - 60.0).max(0.0) as f32);
-        ui.set_start_text(format!("{} of {}", time(wall.start), time(length)).into());
+        // Its place is kept while a video is read, so that nothing jumps.
+        let comes = |k: &Key| {
+            k.0.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+        };
+        ui.set_video(length > 0.0 || (self.waits() && self.reading.as_ref().is_some_and(comes)));
+        ui.set_playing(self.live() && self.hold.is_none());
+        ui.set_held(self.hold.is_some());
+        let ((from, to), _) = self.section();
+        ui.set_length(length as f32);
+        ui.set_from(from as f32);
+        ui.set_to(to as f32);
+        ui.set_full(self.is_full());
+        let times = [to - from, from, to, length].map(time);
+        let [long, from, to, length] = times;
+        ui.set_section(format!("{from} to {to}, {long} of {length}").into());
+        ui.set_zoom_percent((wall.zoom * 100.0).round() as i32);
+        let (walls, dim) = self.fresh();
+        ui.set_can_reset(walls != self.s.walls || dim != self.s.dim);
+        let config = &self.s.config;
+        ui.set_theme(config.theme as i32);
+        ui.set_paper(config.paper as i32);
+        ui.set_opening(config.opening as i32);
+        ui.set_motion(config.motion as i32);
+        ui.set_live(self.live());
         ui.set_tool(self.tool);
         let spot = self.spot();
         ui.set_pick(slint_color(spot.pick));
@@ -691,9 +992,6 @@ impl App {
         ui.set_tolerance(spot.tolerance / MOST_TOLERANCE * 100.0);
         ui.set_all(spot.all);
         ui.set_zone(self.zone as i32);
-        ui.global::<Ink>()
-            .set_accent(slint_color(THEMES[self.s.theme].1));
-        ui.set_theme(slint_color(THEMES[self.s.theme].1));
         ui.set_autostart(self.autostart);
 
         // One spot for the whole picture is no zone.
@@ -737,24 +1035,73 @@ impl App {
         let scale = ui.window().scale_factor();
         let space = [ui.get_space_w(), ui.get_space_h()].map(|v| (v * scale) as usize);
         if space[0] > 0 && space[1] > 0 {
-            let (size, small, below) = preview::arrange(self.screen(), (space[0], space[1]), scale);
-            ui.set_picture_w(size.0 as f32 / scale);
-            ui.set_picture_h(size.1 as f32 / scale);
-            ui.set_original_w(small.0 as f32 / scale);
-            ui.set_original_h(small.1 as f32 / scale);
-            ui.set_original_below(below);
-            if let Some(source) = source {
-                let _ = self.jobs.send(Message::Job(Job {
-                    source,
-                    wall: self.wall().clone(),
-                    screen: self.screen(),
-                    dim: self.s.dim,
-                    size,
-                    small,
-                    film: self.film.as_ref().map(|f| f.number),
-                }));
-            }
+            let jobs = if self.overview {
+                self.lay_out(&ui, scale)
+            } else {
+                let (size, small, below) =
+                    preview::arrange(self.screen(), (space[0], space[1]), scale);
+                ui.set_picture_w(size.0 as f32 / scale);
+                ui.set_picture_h(size.1 as f32 / scale);
+                ui.set_original_w(small.0 as f32 / scale);
+                ui.set_original_h(small.1 as f32 / scale);
+                ui.set_original_below(below);
+                vec![self.job(self.now, size, Some(small))]
+            };
+            let _ = self.jobs.send(Message::Jobs(jobs));
         }
+    }
+
+    fn job(&self, i: usize, size: (usize, usize), small: Option<(usize, usize)>) -> Option<Job> {
+        let wall = self.s.walls[i].clone();
+        // On another screen the same video may show another part.
+        let film = self
+            .film
+            .as_ref()
+            .filter(|_| key(&wall) == key(self.wall()));
+        Some(Job {
+            source: self.source_of(i)?,
+            wall,
+            screen: self.screens[i],
+            dim: self.s.dim,
+            size,
+            small,
+            film: film.map(|f| f.number),
+        })
+    }
+
+    /// All screens as they lie on the desktop.
+    fn lay_out(&self, ui: &Main, scale: f32) -> Vec<Option<Job>> {
+        let spots = arrangement(
+            &self.places,
+            &self.screens,
+            (ui.get_space_w(), ui.get_space_h()),
+        );
+        let mut jobs = Vec::new();
+        for (i, [x, y, w, h]) in spots.into_iter().enumerate() {
+            let size = [w, h].map(|v| ((v * scale) as usize).max(1));
+            let job = self.job(i, (size[0], size[1]), None);
+            let (a, b) = self.screens[i];
+            let board = Board {
+                x,
+                y,
+                w,
+                h,
+                name: format!("{}  {a} × {b}", i + 1).into(),
+                on: i == self.now,
+                filled: job.is_some(),
+                picture: self.boards.row_data(i).unwrap_or_default().picture,
+            };
+            if i < self.boards.row_count() {
+                self.boards.set_row_data(i, board);
+            } else {
+                self.boards.push(board);
+            }
+            jobs.push(job);
+        }
+        // The block for waiting lies over the middle of everything.
+        ui.set_picture_w(ui.get_space_w());
+        ui.set_picture_h(ui.get_space_h());
+        jobs
     }
 
     /// What is waited for and how much is done, if that is known.
@@ -762,7 +1109,7 @@ impl App {
         if let Some(work) = &self.apply {
             let state = work.state.lock().map(|s| s.clone()).unwrap_or_default();
             Some((state.1, Some(state.0)))
-        } else if self.reading.is_some() {
+        } else if self.waits() {
             Some(("Reading the file".into(), None))
         } else {
             None
@@ -772,10 +1119,8 @@ impl App {
     /// Starts the timer if something has to move.
     fn wake(&mut self) {
         let m = &self.motion;
-        let needed = m.curtain.is_some()
-            || m.wait.is_some()
-            || self.apply.is_some()
-            || self.reading.is_some();
+        let needed =
+            m.curtain.is_some() || m.wait.is_some() || self.apply.is_some() || self.waits();
         if needed && !m.timer.running() {
             m.timer
                 .start(slint::TimerMode::Repeated, BEAT, || with(App::tick));
@@ -837,7 +1182,7 @@ impl App {
         let seconds = |from: Instant| (now - from).as_secs_f32();
         let done = wait.done.map(seconds);
         let still = self.motion.still;
-        let (ink, word) = (THEMES[self.s.theme].1, wait.worded());
+        let (ink, word) = (&self.paper, wait.worded());
         let high = (tiles::BLOCK.1 * size) as f32 / scale;
         let leaving = wait.leaving(now).filter(|_| !still);
         ui.set_block(if let Some(p) = leaving {
@@ -854,7 +1199,7 @@ impl App {
     }
 
     fn draw_curtain(&mut self, ui: &Main, now: Instant) {
-        let ink = THEMES[self.s.theme].1;
+        let ink = &self.paper;
         let Some(curtain) = &mut self.motion.curtain else {
             return;
         };
@@ -919,7 +1264,7 @@ impl App {
                 }
                 return;
             }
-            let zone = if self.tool == 0 {
+            let zone = if self.tool == 0 && !self.overview {
                 self.take(x, y)
             } else {
                 None
@@ -1047,7 +1392,7 @@ impl App {
         if count >= MAX_ZONES {
             return;
         }
-        self.tool = 2;
+        (self.tool, self.overview) = (2, false);
         if self.wall().spots[0].area.is_none() {
             self.zone = 0;
             self.change("add", |w, _| w.spots[0].area = area);
@@ -1274,50 +1619,103 @@ fn clean(s: &Settings) {
     }
 }
 
+/// Where each screen lies in a room of this size: left, top, width, height.
+fn arrangement(
+    places: &[(i32, i32)],
+    screens: &[(usize, usize)],
+    room: (f32, f32),
+) -> Vec<[f32; 4]> {
+    let all = places.iter().zip(screens);
+    let all: Vec<[f32; 4]> = all
+        .map(|(p, s)| [p.0 as f32, p.1 as f32, s.0 as f32, s.1 as f32])
+        .collect();
+    let least = |i: usize| all.iter().map(|b| b[i]).fold(f32::MAX, f32::min);
+    let most = |i: usize| all.iter().map(|b| b[i] + b[i + 2]).fold(f32::MIN, f32::max);
+    let (left, top) = (least(0), least(1));
+    let (w, h) = (most(0) - left, most(1) - top);
+    let scale = (room.0 / w).min(room.1 / h);
+    let (x, y) = ((room.0 - w * scale) / 2.0, (room.1 - h * scale) / 2.0);
+    all.iter()
+        .map(|b| {
+            [
+                x + (b[0] - left) * scale + BETWEEN / 2.0,
+                y + (b[1] - top) * scale + BETWEEN / 2.0,
+                (b[2] * scale - BETWEEN).max(1.0),
+                (b[3] * scale - BETWEEN).max(1.0),
+            ]
+        })
+        .collect()
+}
+
 /// Paints the newest state and the newest picture of the film, and skips what is
 /// already out of date.
 fn painter(inbox: mpsc::Receiver<Message>, ui: slint::Weak<Main>) {
-    let mut job: Option<(Job, Brush)> = None;
-    let mut film: Option<(u64, Arc<Points>)> = None;
+    let mut jobs: Vec<Option<(Job, Brush)>> = Vec::new();
+    let mut film: Option<(u64, f64, Arc<Points>)> = None;
     // The original changes only with the picture, the part and the size.
     let mut last: Option<(Arc<Points>, Crop, (usize, usize))> = None;
     while let Ok(first) = inbox.recv() {
-        let mut new = None;
+        let (mut new, mut moved) = (None, None);
         for message in std::iter::once(first).chain(inbox.try_iter()) {
             match message {
-                Message::Job(j) => new = Some(j),
-                Message::Picture(number, points) => film = Some((number, points)),
+                Message::Jobs(j) => new = Some(j),
+                Message::Picture(number, time, points) => {
+                    film = Some((number, time, points));
+                    moved = Some(time);
+                }
             }
         }
+        let all = new.is_some();
         if let Some(new) = new {
-            let old = job.take().map(|(_, brush)| brush);
-            job = Brush::new(&new.source, &new.wall, new.screen, new.dim, new.size, old)
-                .ok()
-                .map(|brush| (new, brush));
+            let mut old = std::mem::take(&mut jobs).into_iter();
+            jobs = new
+                .into_iter()
+                .map(|job| {
+                    let old = old.next().flatten().map(|(_, brush)| brush);
+                    let j = job?;
+                    let brush = Brush::new(&j.source, &j.wall, j.screen, j.dim, j.size, old);
+                    Some((j, brush.ok()?))
+                })
+                .collect();
         }
-        let Some((job, brush)) = &mut job else {
-            continue;
-        };
-        let points = match &film {
-            Some((number, points)) if job.film == Some(*number) => points,
-            _ => job.source.first(),
-        };
-        let (seen, small, size) = (job.wall.visible(job.screen), job.small, job.size);
-        let mut original = None;
-        if !last
-            .as_ref()
-            .is_some_and(|(p, c, n)| Arc::ptr_eq(p, points) && *c == seen && *n == small)
-        {
-            original = Some(points.original(seen, small));
-            last = Some((points.clone(), seen, small));
+        let (mut original, mut done) = (None, Vec::new());
+        for (i, job) in jobs.iter_mut().enumerate() {
+            let Some((job, brush)) = job else { continue };
+            let points = match &film {
+                Some((number, _, points)) if job.film == Some(*number) => points,
+                _ if !all => continue,
+                _ => job.source.first(),
+            };
+            if let Some(small) = job.small {
+                let seen = job.wall.visible(job.screen);
+                if !last
+                    .as_ref()
+                    .is_some_and(|(p, c, n)| Arc::ptr_eq(p, points) && *c == seen && *n == small)
+                {
+                    original = Some((points.original(seen, small), small));
+                    last = Some((points.clone(), seen, small));
+                }
+            }
+            done.push((i, brush.draw(points), job.size, job.small.is_none()));
         }
-        let rgb = brush.draw(points);
-        // Both at once, so that the window is painted once.
+        // All at once, so that the window is painted once.
         let _ = ui.upgrade_in_event_loop(move |ui| {
-            if let Some(original) = original {
+            if let Some(time) = moved
+                && !ui.get_held()
+            {
+                ui.set_at(time as f32);
+            }
+            if let Some((original, small)) = original {
                 ui.set_original(image(&original, small));
             }
-            ui.set_picture(image(&rgb, size));
+            for (i, rgb, size, board) in done {
+                let picture = image(&rgb, size);
+                if !board {
+                    ui.set_picture(picture);
+                } else if let Some(row) = ui.get_boards().row_data(i) {
+                    ui.get_boards().set_row_data(i, Board { picture, ..row });
+                }
+            }
         });
     }
 }
@@ -1328,9 +1726,12 @@ fn image(rgb: &[u8], (w, h): (usize, usize)) -> slint::Image {
     slint::Image::from_rgb8(pixels)
 }
 
-/// Whether the user switched off "Animation effects" in Windows. Tests say so
-/// with `LETTERPANE_STILL`.
-fn wants_stillness() -> bool {
+/// Whether movement is reduced: 0 as "Animation effects" in Windows says, 1 no, 2 yes.
+/// Tests say so with `LETTERPANE_STILL`.
+fn stands(motion: usize) -> bool {
+    if std::env::var_os("LETTERPANE_STILL").is_some() || motion != 0 {
+        return motion != 1;
+    }
     let mut on = BOOL(1);
     let asked = unsafe {
         SystemParametersInfoW(
@@ -1340,7 +1741,30 @@ fn wants_stillness() -> bool {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     };
-    (asked.is_ok() && !on.as_bool()) || std::env::var_os("LETTERPANE_STILL").is_some()
+    asked.is_ok() && !on.as_bool()
+}
+
+/// The colors of programs in Windows' own settings.
+fn windows_is_light() -> bool {
+    let (mut light, mut size) = (0u32, 4u32);
+    let asked = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    asked.is_ok() && light != 0
+}
+
+/// Shows one of the program's own pages in the browser of the user. Letterpane itself
+/// never goes online.
+fn browse(page: PCWSTR) {
+    unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL) };
 }
 
 /// Windows' own dialog, on its own thread so that the preview goes on.
@@ -1409,6 +1833,8 @@ pub fn run() -> Result<()> {
     }
     desktop::real_pixels()?;
     let screens = desktop::screen_sizes();
+    let areas = desktop::screens().into_iter().map(|s| s.area);
+    let places = areas.map(|a| (a.left, a.top)).collect();
     if screens.is_empty() {
         return Err("No screen.".into());
     }
@@ -1417,40 +1843,43 @@ pub fn run() -> Result<()> {
     let model = s.walls.first().cloned().unwrap_or_default();
     s.walls.resize(screens.len(), model);
     clean(&s);
-    let still = wants_stillness();
-    let curtain = (!still).then_some(Curtain {
-        brief: s.opened,
+    let still = stands(s.config.motion);
+    let curtain = (!still && s.config.opening != 2).then_some(Curtain {
+        brief: s.config.opened && s.config.opening == 0,
         since: None,
         opening: None,
     });
-    if curtain.is_some() && !s.opened {
+    if curtain.is_some() && !s.config.opened {
         // Written now, so that it plays once even if the program is ended.
-        s.opened = true;
+        s.config.opened = true;
         let _ = s.save();
     }
 
     let ui = Main::new()?;
-    ui.set_curtain(image(&settings::BACKGROUND, (1, 1)));
     ui.set_covered(curtain.is_some());
     let (jobs, inbox) = mpsc::channel::<Message>();
     let weak = ui.as_weak();
     std::thread::spawn(move || painter(inbox, weak));
     let zones = Rc::new(VecModel::default());
     ui.set_zones(zones.clone().into());
-    let names = screens
-        .iter()
-        .enumerate()
-        .map(|(i, s)| format!("{}  {} × {}", i + 1, s.0, s.1).into());
-    ui.set_screens(list(names.collect::<Vec<SharedString>>()));
+    let (boards, thumbs) = (Rc::new(VecModel::default()), Rc::new(VecModel::default()));
+    ui.set_boards(boards.clone().into());
+    ui.set_thumbs(thumbs.clone().into());
+    let names = (1..=screens.len()).map(|i| format!("Screen {i}").into());
+    ui.set_screens(list(names.chain([SharedString::from("All")])));
     ui.set_accents(list(ACCENTS.map(|a| slint_color(a.1))));
     ui.set_accent_names(list(ACCENTS.map(|a| a.0.into())));
-    ui.set_themes(list(THEMES.map(|a| slint_color(a.1))));
-    ui.set_theme_names(list(THEMES.map(|a| a.0.into())));
+    ui.set_theme_names(list(colors::PRESETS.map(|a| a.0.into())));
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
 
     APP.set(Some(App {
         ui: ui.as_weak(),
         s,
         screens,
+        places,
+        overview: false,
+        boards,
+        paper: colors::paper(0, false),
         now: 0,
         zone: 0,
         tool: 0,
@@ -1460,9 +1889,10 @@ pub fn run() -> Result<()> {
         past: Vec::new(),
         last: ("", Instant::now()),
         jobs,
-        live: !still,
         film: None,
         films: 0,
+        thumbs,
+        hold: None,
         front: false,
         apply: None,
         trouble: None,
@@ -1476,7 +1906,11 @@ pub fn run() -> Result<()> {
         },
     }));
     connect(&ui);
-    with(App::load);
+    with(|a| {
+        a.dress();
+        ui.set_curtain(image(&a.paper.back, (1, 1)));
+        a.load();
+    });
     // Never larger than the screen it opens on.
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let most = [SM_CXFULLSCREEN, SM_CYFULLSCREEN]
@@ -1524,6 +1958,9 @@ fn connect(ui: &Main) {
             WindowEvent::Focused(front) => {
                 with(|a| {
                     a.front = *front;
+                    if a.s.config.paper == 2 {
+                        a.dress();
+                    }
                     a.play();
                 });
                 return EventResult::Propagate;
@@ -1543,7 +1980,10 @@ fn connect(ui: &Main) {
     ui.on_go_screen(|i| {
         with(|a| {
             if (i as usize) < a.screens.len() {
-                (a.now, a.zone, a.tool, a.trouble) = (i as usize, 0, 0, None);
+                a.overview = false;
+                a.choose(i as usize);
+            } else {
+                (a.overview, a.tool) = (true, 0);
                 a.load();
             }
         })
@@ -1581,33 +2021,41 @@ fn connect(ui: &Main) {
     ui.on_set_contrast(|v| with(|a| a.change("contrast", |w, _| w.contrast = v / 100.0)));
     ui.on_set_dim(|v| with(|a| a.change("dim", |_, dim| *dim = v as u32)));
     ui.on_set_speed(|i| with(|a| a.change("speed", |w, _| w.fps = if i == 0 { 15 } else { 10 })));
-    ui.on_set_live(|| {
+    ui.on_play(|| {
         with(|a| {
-            a.live = !a.live;
+            // Also after a look outside of the section.
+            let on = !a.live() || a.hold.is_some();
+            a.s.config.live = Some(on);
+            if on {
+                a.hold = None;
+            }
             a.show();
         })
     });
-    ui.on_set_start(|v| {
+    ui.on_look_at(|t| {
         with(|a| {
-            // The old picture stays until the hand lets go.
-            a.remember("start");
-            let Some(ui) = a.ui.upgrade() else { return };
-            ui.set_begin(v);
-            let length = a.source().map_or(0.0, |s| s.length);
-            ui.set_start_text(format!("{} of {}", time(v.into()), time(length)).into());
+            a.stand(f64::from(t).clamp(0.0, a.section().1));
+            a.show();
         })
     });
-    ui.on_start_done(|| {
+    ui.on_set_from(|t| with(|a| a.cut(Cut::Start, t.into())));
+    ui.on_set_to(|t| with(|a| a.cut(Cut::End, t.into())));
+    ui.on_shift(|t| with(|a| a.cut(Cut::Both, t.into())));
+    ui.on_cut_done(|| with(App::cut_done));
+    ui.on_set_full(|| with(App::full));
+    ui.on_reset(|| with(App::reset));
+    ui.on_choose_board(|i| {
         with(|a| {
-            let Some(ui) = a.ui.upgrade() else { return };
-            a.s.walls[a.now].start = f64::from(ui.get_begin().round());
-            a.spread();
-            a.load();
+            if a.now != i as usize && (i as usize) < a.screens.len() {
+                a.choose(i as usize);
+            }
         })
     });
+    ui.on_zoom(|notches, x, y| with(|a| a.zoom(1.15f64.powf(notches.into()), x.into(), y.into())));
     ui.on_set_tool(|t| {
         with(|a| {
             a.tool = t;
+            a.overview &= t == 0;
             a.show();
         })
     });
@@ -1656,13 +2104,11 @@ fn connect(ui: &Main) {
     ui.on_add_zone(|| with(App::add_zone));
     ui.on_remove_zone(|| with(App::remove_zone));
     ui.on_move_zone(|by| with(|a| a.move_zone(by)));
-    ui.on_set_theme(|c| {
-        with(|a| {
-            let rgb = [c.red(), c.green(), c.blue()];
-            a.s.theme = THEMES.iter().position(|t| t.1 == rgb).unwrap_or(0);
-            a.show();
-        })
-    });
+    ui.on_set_theme(|i| with(|a| a.configure(|c| c.theme = i as usize)));
+    ui.on_set_paper(|i| with(|a| a.configure(|c| c.paper = i as usize)));
+    ui.on_set_opening(|i| with(|a| a.configure(|c| c.opening = i as usize)));
+    ui.on_set_motion(|i| with(|a| a.configure(|c| c.motion = i as usize)));
+    ui.on_browse(|news| browse(if news { NEWS_PAGE } else { HOME_PAGE }));
     ui.on_set_autostart(|| {
         with(|a| {
             match autostart::set(!a.autostart) {
@@ -1684,6 +2130,12 @@ fn connect(ui: &Main) {
 }
 
 impl App {
+    fn choose(&mut self, screen: usize) {
+        (self.now, self.zone, self.tool) = (screen, 0, 0);
+        (self.trouble, self.hold, self.last.0) = (None, None, "");
+        self.load();
+    }
+
     fn dropping(&mut self, on: bool) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_dropping(on);
@@ -1696,22 +2148,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_colors_are_readable() {
-        let light = |c: Rgb| {
-            let [r, g, b] = c.map(|v| {
-                let v = f64::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            });
-            0.2126 * r + 0.7152 * g + 0.0722 * b
-        };
-        for (name, c) in THEMES {
-            let ratio = (light(c) + 0.05) / (light([0x0B; 3]) + 0.05);
-            assert!(ratio >= 4.5, "{name}: {ratio}");
-        }
+    fn a_section_stays_in_the_video() {
+        let of = |what, time| cut(what, time, (10.0, 70.0), 100.0);
+        assert_eq!(of(Cut::Start, 20.04), (20.0, 70.0));
+        assert_eq!(of(Cut::Start, -5.0), (0.0, 70.0));
+        assert_eq!(of(Cut::Start, 80.0), (80.0, 100.0));
+        assert_eq!(of(Cut::Start, 500.0), (99.0, 100.0));
+        assert_eq!(of(Cut::End, 500.0), (10.0, 100.0));
+        assert_eq!(of(Cut::End, 5.0), (0.0, 5.0));
+        assert_eq!(of(Cut::Both, 90.0), (40.0, 100.0));
+        // At most an hour, also of a film.
+        let long = cut(Cut::End, 7000.0, (0.0, 60.0), 7200.0);
+        assert_eq!(long, (3400.0, 7000.0));
+        assert_eq!(cut(Cut::Start, 3.0, (0.0, 0.5), 0.5), (0.0, 0.5));
+    }
+
+    #[test]
+    fn screens_lie_as_on_the_desktop() {
+        let two = arrangement(
+            &[(0, 0), (-1080, -200)],
+            &[(1920, 1080), (1080, 1920)],
+            (600.0, 384.0),
+        );
+        // The second one is upright and on the left.
+        assert_eq!(two[0], [220.0, 44.0, 376.0, 208.0]);
+        assert_eq!(two[1], [4.0, 4.0, 208.0, 376.0]);
     }
 
     #[test]

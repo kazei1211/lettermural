@@ -14,6 +14,11 @@ pub const BACKGROUND: Rgb = [0x0B; 3];
 pub const MAX_ZONES: usize = 8;
 /// Beyond this a tolerance takes nearly every color anyway.
 pub const MOST_TOLERANCE: f32 = 0.6;
+/// Closer than this the preview has too few points.
+pub const MOST_ZOOM: f64 = 5.0;
+/// Seconds of a video that play if nothing else is chosen, and at most.
+pub const SECTION: f64 = 60.0;
+pub const MOST_SECTION: f64 = 3600.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -53,13 +58,16 @@ pub struct Wall {
     pub path: PathBuf,
     /// Width by height of the picture, known once it was opened.
     pub shape: f64,
+    /// The part of a video that plays, in seconds. It may reach beyond the end.
     pub start: f64,
+    pub long: f64,
     pub set: Set,
     pub size: usize,
     pub mode: Mode,
     pub contrast: f32,
     pub fps: u8,
     pub focus: (f64, f64),
+    pub zoom: f64,
     pub spots: Vec<Spot>,
 }
 
@@ -69,12 +77,14 @@ impl Default for Wall {
             path: PathBuf::new(),
             shape: 0.0,
             start: 0.0,
+            long: SECTION,
             set: Set::Ascii,
             size: 1,
             mode: Mode::Plain,
             contrast: 1.0,
             fps: 15,
             focus: (0.5, 0.5),
+            zoom: 1.0,
             spots: vec![Spot::default()],
         }
     }
@@ -108,6 +118,7 @@ impl Wall {
             Turn::from_exif(1),
             self.grid(screen).2,
             self.focus,
+            self.zoom,
         );
         Crop {
             x: c.x / shape,
@@ -167,6 +178,13 @@ impl Wall {
         ]
         .map(String::from)
         .to_vec();
+        // Only if used: wallpapers made before these existed stay valid.
+        if self.long != SECTION {
+            o.extend(["--seconds".into(), self.long.to_string()]);
+        }
+        if self.zoom != 1.0 {
+            o.extend(["--zoom".into(), self.zoom.to_string()]);
+        }
         match self.mode {
             Mode::Plain => o.push("--mono".into()),
             Mode::Original => o.push("--original".into()),
@@ -194,13 +212,28 @@ pub struct Made {
     pub file: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Settings {
-    pub dim: u32,
+/// The window itself. Undo and Reset leave this alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Config {
+    /// Which ink.
     pub theme: usize,
-    pub same: bool,
+    /// 0 dark, 1 light, 2 as Windows.
+    pub paper: usize,
+    /// 0 short, 1 always in full, 2 none.
+    pub opening: usize,
+    /// 0 as Windows, 1 everything moves, 2 reduced.
+    pub motion: usize,
+    /// The preview of a video plays. Not chosen yet: as `motion` says.
+    pub live: Option<bool>,
     /// The full opening was played once; from then on the short one.
     pub opened: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub config: Config,
+    pub dim: u32,
+    pub same: bool,
     pub walls: Vec<Wall>,
     /// On the desktop: one per screen, and its dimming.
     pub shown: Vec<Made>,
@@ -210,10 +243,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            config: Config::default(),
             dim: 15,
-            theme: 0,
             same: true,
-            opened: false,
             walls: Vec::new(),
             shown: Vec::new(),
             shown_dim: 15,
@@ -256,21 +288,27 @@ impl Settings {
     fn write(&self) -> String {
         let mut lines = vec![
             format!("dim {}", self.dim),
-            format!("theme {}", self.theme),
+            format!("theme {}", self.config.theme),
+            format!("paper {}", self.config.paper),
+            format!("opening {}", self.config.opening),
+            format!("motion {}", self.config.motion),
             format!("same {}", self.same),
-            format!("opened {}", self.opened),
+            format!("opened {}", self.config.opened),
         ];
+        lines.extend(self.config.live.map(|on| format!("live {on}")));
         for w in &self.walls {
             lines.push("screen".into());
             lines.push(format!("path {}", w.path.display()));
             lines.push(format!("shape {}", w.shape));
             lines.push(format!("start {}", w.start));
+            lines.push(format!("long {}", w.long));
             lines.push(format!("set {}", w.set as u8));
             lines.push(format!("size {}", w.size));
             lines.push(format!("colors {}", w.mode as u8));
             lines.push(format!("contrast {}", w.contrast));
             lines.push(format!("fps {}", w.fps));
             lines.push(format!("focus {} {}", w.focus.0, w.focus.1));
+            lines.push(format!("zoom {}", w.zoom));
             for s in &w.spots {
                 let mut line = format!(
                     "zone {} {} {} {}",
@@ -310,9 +348,13 @@ impl Settings {
                 match name {
                     "dim" => s.dim = within(0.0, 90.0)? as u32,
                     "shown-dim" => s.shown_dim = within(0.0, 90.0)? as u32,
-                    "theme" => s.theme = within(0.0, 4.0)? as usize,
+                    "theme" => s.config.theme = within(0.0, 4.0)? as usize,
+                    "paper" => s.config.paper = within(0.0, 2.0)? as usize,
+                    "opening" => s.config.opening = within(0.0, 2.0)? as usize,
+                    "motion" => s.config.motion = within(0.0, 2.0)? as usize,
+                    "live" => s.config.live = Some(value.parse().ok()?),
                     "same" => s.same = value.parse().ok()?,
-                    "opened" => s.opened = value.parse().ok()?,
+                    "opened" => s.config.opened = value.parse().ok()?,
                     "screen" => s.walls.push(Wall {
                         spots: Vec::new(),
                         ..Default::default()
@@ -328,6 +370,8 @@ impl Settings {
                             "path" => w.path = value.into(),
                             "shape" => w.shape = within(0.0, 1e4)?,
                             "start" => w.start = within(0.0, 1e6)?,
+                            "long" => w.long = within(0.1, MOST_SECTION)?,
+                            "zoom" => w.zoom = within(1.0, MOST_ZOOM)?,
                             "set" => w.set = Set::from_number(value.parse().ok()?)?,
                             "size" => w.size = within(0.0, 2.0)? as usize,
                             "colors" => {
@@ -403,6 +447,8 @@ mod tests {
             path: "C:\\Bilder und so\\ä b.mp4".into(),
             shape: 1.7,
             start: 12.5,
+            long: 477.25,
+            zoom: 2.5,
             set: Set::Dots,
             size: 2,
             mode: Mode::Selective,
@@ -420,9 +466,15 @@ mod tests {
         };
         let s = Settings {
             dim: 40,
-            theme: 2,
+            config: Config {
+                theme: 2,
+                paper: 1,
+                opening: 2,
+                motion: 1,
+                live: Some(false),
+                opened: true,
+            },
             same: false,
-            opened: true,
             walls: vec![Wall::default(), wall],
             shown: vec![Made {
                 from: "1 2 --mono C:\\a b.png".into(),
@@ -436,7 +488,7 @@ mod tests {
     #[test]
     fn nonsense_in_the_file_does_no_harm() {
         let s = Settings::read(
-            "dim 900\npath x\nfile y\nscreen\nsize 7\nfocus 2 2\nzone\nzone 12 1 1 1\nset 9\n\nfps x\ncontrast NaN",
+            "dim 900\npath x\nfile y\nscreen\nsize 7\nzoom 0\nlong 0\nfocus 2 2\nzone\nzone 12 1 1 1\nset 9\n\nfps x\ncontrast NaN",
         );
         let plain = Settings {
             walls: vec![Wall::default()],
@@ -444,6 +496,17 @@ mod tests {
         };
         assert_eq!(s, plain);
         assert_eq!(Settings::read("\u{0}\u{1}"), Settings::default());
+    }
+
+    #[test]
+    fn new_choices_keep_old_wallpapers() {
+        let mut w = Wall::default();
+        let has = |w: &Wall, name: &str| w.options(WIDE).iter().any(|o| o == name);
+        assert!(!has(&w, "--seconds") && !has(&w, "--zoom"));
+        (w.long, w.zoom, w.shape) = (90.0, 2.0, 16.0 / 9.0);
+        assert!(has(&w, "--seconds") && has(&w, "--zoom"));
+        let seen = w.visible(WIDE);
+        assert!((seen.w - 0.5).abs() < 0.01 && (seen.x - 0.25).abs() < 0.01);
     }
 
     #[test]

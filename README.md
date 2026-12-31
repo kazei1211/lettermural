@@ -9,9 +9,11 @@ Start `letterpane` without a command. Drop in a picture or video, adjust it in t
 - Files are opened only by separate processes with limits on memory and processor. The original stays where it is.
 - Settings and converted wallpapers: `%LOCALAPPDATA%\Letterpane`. "Start with Windows" adds one entry for the current user.
 - `letterpane start` plays what was applied last.
-- The preview of a video plays while the window is in front; "Live preview" turns that off.
+- The preview of a video plays while the window is in front. In the timeline below it you look around in the video and choose the section that becomes the wallpaper, up to the full length (at most an hour).
+- Drag the preview to choose the visible part, the wheel zooms. "All" shows all screens as they lie on the desktop.
+- "Settings" has light and dark colors, themes, the start with Windows, the opening, animations, version and the links to GitHub. Letterpane never goes online itself; the links open in your browser.
 - The small "Original" beside the preview shows the same part of the file, for a video the same moment.
-- The first start plays a short opening (2 s), later ones only its end (0.45 s); any key, click or dropped file ends it. Reading, converting and putting it on the desktop share one tile animation with the share done. With Windows' "Animation effects" off there is no opening and the tiles stand still.
+- The first start plays a short opening (2 s), later ones only its end (0.45 s); any key, click or dropped file ends it. Reading, converting and putting it on the desktop share one tile animation with the share done. With Windows' "Animation effects" off, or "Reduced" in Settings, there is no opening and the tiles stand still.
 
 ## Wallpaper
 `letterpane play FILE.lpw...` plays wallpaper files behind the icons: one file per screen, the main screen first, the last file on all others. `letterpane screens` lists the screens in that order, with the sizes to convert for; other sizes are scaled to fill.
@@ -22,9 +24,9 @@ Start `letterpane` without a command. Drop in a picture or video, adjust it in t
 - Windows' own wallpaper is never changed. It is visible again after Quit.
 
 ## Converter
-`letterpane convert FROM TO.lpw --screen 2560 1440` reads JPG, PNG and MP4 (H.264, up to 4K; at most 60 seconds are used).
+`letterpane convert FROM TO.lpw --screen 2560 1440` reads JPG, PNG and MP4 (H.264, up to 4K; 60 seconds if nothing else is said, at most an hour).
 
-- `--set ascii|blocks|dots`, `--size s|m|l`, `--contrast N`, `--focus X Y` (which part stays visible, 0 to 1)
+- `--set ascii|blocks|dots`, `--size s|m|l`, `--contrast N`, `--focus X Y` (which part stays visible, 0 to 1), `--zoom N` (1 to 5)
 - Colors: `--mono` (default), `--original`, or `--accent PICK,TOLERANCE,ACCENT[,LEFT,TOP,WIDTH,HEIGHT]`, for example `--accent c02020,0.3,2060ff` turns red into blue and leaves the rest plain
 - Video: `--start SECONDS`, `--seconds N`, `--fps N`
 - `letterpane frame FILE.lpw NUMBER PICTURE.bmp` shows one frame of the result

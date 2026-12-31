@@ -2,9 +2,9 @@
 //! something is waited for. Everything is a function of time, so the same
 //! moment always gives the same picture.
 
+use crate::colors::Paper;
 use crate::glyphs::Set;
 use crate::letters::Rgb;
-use crate::settings::{BACKGROUND, TEXT};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// Seconds of the full opening and of the short one.
@@ -41,17 +41,6 @@ const COLS: i32 = 30;
 const ROWS: i32 = 6;
 pub const BLOCK: (i32, i32) = (COLS + 4, ROWS + 2);
 
-const TONES: [Rgb; 6] = [
-    TEXT,
-    [0xD8, 0xD4, 0xCD],
-    [0xC0, 0xBB, 0xB3],
-    [0xA8, 0xA3, 0x9A],
-    [0x91, 0x8C, 0x83],
-    [0x7A, 0x75, 0x6D],
-];
-const DARK: Rgb = [0x5F, 0x5B, 0x54];
-const REST: Rgb = [0x34, 0x31, 0x2D];
-const FIELD: Rgb = [0x16, 0x15, 0x13];
 /// Size of a tile that is not there yet.
 const DOT: f32 = 0.28;
 const NAME: &str = "LETTERPANE";
@@ -167,8 +156,8 @@ fn turn(c: i32) -> f32 {
 
 /// Where the tile stands in one of the four pictures, None in a hole. The third
 /// squeezes together while `q` goes from 0 to 1.
-fn pose(which: i32, c: i32, r: i32, q: f32) -> Option<Pose> {
-    let (x, y, color) = (c as f32, r as f32, TONES[r as usize]);
+fn pose(k: &Paper, which: i32, c: i32, r: i32, q: f32) -> Option<Pose> {
+    let (x, y, color) = (c as f32, r as f32, k.tones[r as usize]);
     match which {
         0 if (c + 2 * r) % 4 == 0 && r != 2 && r != 3 => None,
         1 if (c + r) % 6 == 0 => None,
@@ -188,8 +177,8 @@ fn pose(which: i32, c: i32, r: i32, q: f32) -> Option<Pose> {
 }
 
 /// A part of the front that runs over the tiles: small, growing, in ink.
-fn front(d: f32, long: f32, ink: Rgb) -> (f32, Rgb) {
-    ((1.0 + 2.0 * d / long) / 3.0, ink)
+fn front(d: f32, long: f32, k: &Paper) -> (f32, Rgb) {
+    ((1.0 + 2.0 * d / long) / 3.0, k.ink)
 }
 
 /// The place of the 30 x 6 tiles in a picture.
@@ -198,7 +187,7 @@ struct Field {
     size: f32,
     x: f32,
     y: f32,
-    ink: Rgb,
+    k: Paper,
     /// Columns further from the middle are not there yet.
     reach: f32,
 }
@@ -239,7 +228,7 @@ impl Field {
                         .collect::<Vec<_>>()
                     {
                         if now == 2 {
-                            if let Some(p) = pose(2, c, r, q) {
+                            if let Some(p) = pose(&self.k, 2, c, r, q) {
                                 self.put(p);
                             }
                         } else {
@@ -261,18 +250,22 @@ impl Field {
             let d = far - from_start(c, r) - hash(r, 1) * 2.0;
             let pose = if d < 0.0 {
                 if first {
-                    self.dot(c, r, DOT, REST);
+                    self.dot(c, r, DOT, self.k.divider);
                     continue;
                 }
-                pose(3, c, r, 1.0)
+                pose(&self.k, 3, c, r, 1.0)
             } else if d < 14.0 {
                 let high = 0.34 + 0.6 * d / 14.0;
                 let wide = if d < 3.0 { 0.5 + 0.12 * d } else { 1.0 };
-                let color = if d < 6.0 { self.ink } else { TONES[r as usize] };
+                let color = if d < 6.0 {
+                    self.k.ink
+                } else {
+                    self.k.tones[r as usize]
+                };
                 let (x, y) = (c as f32 + (1.0 - wide) / 2.0, r as f32 + (1.0 - high) / 2.0);
                 (d as i32 != 5).then_some((x, y, wide, high, color, d >= 3.0))
             } else {
-                pose(0, c, r, 0.0)
+                pose(&self.k, 0, c, r, 0.0)
             };
             if let Some(p) = pose {
                 self.put(p);
@@ -295,7 +288,7 @@ impl Field {
             let old = if up { x + 1.0 <= edge } else { x >= edge + 1.0 };
             if old
                 && self.open(x)
-                && let Some(p) = pose(0, c, r, 0.0)
+                && let Some(p) = pose(&self.k, 0, c, r, 0.0)
             {
                 self.put(p);
             }
@@ -305,11 +298,11 @@ impl Field {
             if x > -1.0
                 && x < COLS as f32
                 && self.open(x)
-                && let Some(mut p) = pose(1, c, r, 0.0)
+                && let Some(mut p) = pose(&self.k, 1, c, r, 0.0)
             {
                 p.0 = x;
                 if from_start(c, r) < 3.0 && q < 0.6 {
-                    p.4 = self.ink;
+                    p.4 = self.k.ink;
                 }
                 self.put(p);
             }
@@ -320,14 +313,14 @@ impl Field {
     fn fuse(&mut self, q: f32, c: i32, r: i32) {
         let e = (q - turn(c) * 0.09 - hash(c, r + 60) * 0.12) / 0.2;
         let new = e >= 0.0;
-        match pose(if new { 3 } else { 2 }, c, r, 1.0) {
+        match pose(&self.k, if new { 3 } else { 2 }, c, r, 1.0) {
             Some(mut p) => {
                 if new && e < 1.0 && hash(c, r + 80) < 0.45 {
-                    p.4 = TEXT;
+                    p.4 = self.k.tones[0];
                 }
                 self.put(p);
             }
-            None if !new => self.dot(c, r, DOT, REST),
+            None if !new => self.dot(c, r, DOT, self.k.divider),
             None => {}
         }
     }
@@ -341,7 +334,7 @@ impl Field {
             }
             let at = from_start(c, r);
             let left = share * COLS as f32 - at;
-            let color = TONES[r as usize];
+            let color = self.k.tones[r as usize];
             if share >= 1.0 {
                 self.dot(c, r, 1.0, color);
             } else if left >= 1.0 {
@@ -354,15 +347,15 @@ impl Field {
                 };
                 let light = !ends && w > 1.0 && w < 4.0;
                 let top = 3.0 + (r as f32 - 3.0) * high;
-                let color = if light { TEXT } else { color };
+                let color = if light { self.k.tones[0] } else { color };
                 self.put((c as f32, top, 1.0, high, color, false));
             } else if left > -5.0 {
                 let i = 1.0 - left;
                 let beat = 0.5 + 0.5 * (std::f32::consts::TAU * (t * 1.25 - i / 6.0)).cos();
                 let size = (0.98 - 0.12 * i - 0.16 * beat).clamp(DOT, 1.0);
-                self.dot(c, r, size, self.ink);
+                self.dot(c, r, size, self.k.ink);
             } else {
-                self.dot(c, r, DOT, REST);
+                self.dot(c, r, DOT, self.k.divider);
             }
         }
         let (from, to) = (COLS as f32 - 1.0, share * COLS as f32 + 4.0);
@@ -378,7 +371,11 @@ impl Field {
             let at = from + (to - from) * ease(u / 0.9, 1.6);
             let x = if r < 3 { at } else { COLS as f32 - 1.0 - at };
             let high = 0.4 + 0.35 * u;
-            let color = if u > 0.72 { self.ink } else { TONES[5] };
+            let color = if u > 0.72 {
+                self.k.ink
+            } else {
+                self.k.tones[5]
+            };
             let wide = 1.0 + 1.2 * (1.0 - u);
             if !self.open(x) || !self.open(x + wide - 1.0) {
                 continue;
@@ -392,11 +389,11 @@ impl Field {
         for (c, r) in places() {
             let d = done / FILL * (COLS as f32 + 5.0) - from_start(c, r) - hash(r, 1) * 2.0;
             if d >= 0.0 {
-                self.put((c as f32, r as f32, 1.0, 1.0, BACKGROUND, true));
+                self.put((c as f32, r as f32, 1.0, 1.0, self.k.back, true));
                 let (size, color) = if d < 3.0 {
-                    front(d, 3.0, self.ink)
+                    front(d, 3.0, &self.k)
                 } else {
-                    (1.0, TONES[r as usize])
+                    (1.0, self.k.tones[r as usize])
                 };
                 self.dot(c, r, size, color);
             }
@@ -420,7 +417,7 @@ impl Field {
             let group = 0.22 + turn(c) * 0.065;
             let go = group + hash(c, r + 60) * 0.1 + if late { 0.12 } else { 0.0 };
             let p = (u - go) / 0.16;
-            let color = TONES[r as usize];
+            let color = self.k.tones[r as usize];
             if p < 0.0 {
                 if !late || u < group {
                     self.put((x, top, 1.0, high, color, false));
@@ -428,9 +425,9 @@ impl Field {
             } else if p < 1.0 {
                 let k = ease(p, 2.2);
                 let color = if hash(c, r + 80) < 0.25 {
-                    self.ink
+                    self.k.ink
                 } else if hash(c, r + 81) < 0.5 {
-                    TEXT
+                    self.k.tones[0]
                 } else {
                     color
                 };
@@ -452,11 +449,11 @@ impl Field {
                 let (top, end) = ((*y).max(r * 4), (y + h).min(r * 4 + 4));
                 if from < to && top < end {
                     let [x, y, w, h] = [from, top, to - from, end - top].map(|v| v as f32 / 4.0);
-                    self.put((x, y, w, h, BACKGROUND, true));
+                    self.put((x, y, w, h, self.k.back, true));
                 }
             }
             if left > 0 && left / 4 == c {
-                let joint = (left as f32 / 4.0, r as f32, 0.09, 1.0, BACKGROUND, true);
+                let joint = (left as f32 / 4.0, r as f32, 0.09, 1.0, self.k.back, true);
                 self.put(joint);
             }
             left += wide;
@@ -475,10 +472,10 @@ impl Field {
         let (top, size) = (self.y.round() as i32 + s as i32, s as i32);
         for (x, left) in [(middle - reach, true), (middle + reach - thick, false)] {
             let inner = if left { x } else { x + thick - foot };
-            self.g.rect(x, top, thick, 4 * size, TEXT);
-            self.g.rect(inner, top, foot, thick, TEXT);
+            self.g.rect(x, top, thick, 4 * size, self.k.tones[0]);
+            self.g.rect(inner, top, foot, thick, self.k.tones[0]);
             self.g
-                .rect(inner, top + 4 * size - thick, foot, thick, TEXT);
+                .rect(inner, top + 4 * size - thick, foot, thick, self.k.tones[0]);
         }
     }
 }
@@ -501,19 +498,19 @@ pub fn block(
     done: Option<f32>,
     word: bool,
     size: i32,
-    ink: Rgb,
+    k: &Paper,
     still: bool,
 ) -> Image {
     let s = size as f32;
     let mut g = Canvas::new(BLOCK.0 * size, BLOCK.1 * size);
-    g.rect(0, 0, g.w, g.h, BACKGROUND);
+    g.rect(0, 0, g.w, g.h, k.back);
     let open = if still { 1.0 } else { ease(t / 0.25, 2.2) };
     let mut field = Field {
         g,
         size: s,
         x: 2.0 * s,
         y: s,
-        ink,
+        k: *k,
         reach: 1.0 + open * 14.4,
     };
     let since = done.map_or(-1.0, |d| d - FULL_BLOCK);
@@ -527,9 +524,9 @@ pub fn block(
                 None => (c + r) % 6 != 0,
             };
             if full {
-                field.dot(c, r, 1.0, TONES[r as usize]);
+                field.dot(c, r, 1.0, k.tones[r as usize]);
             } else {
-                field.dot(c, r, DOT, REST);
+                field.dot(c, r, DOT, k.divider);
             }
         }
     } else {
@@ -550,7 +547,7 @@ pub fn block(
 
 /// The full block leaves: its whole band opens from the middle, tile by tile.
 /// `p` goes from 0 to 1, `top` is where the block lies in the band.
-pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, ink: Rgb) -> Image {
+pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, k: &Paper) -> Image {
     let s = size as f32;
     let half = band.0 as f32 / s / 2.0;
     let gone = ease(p, 1.4) * (half + 3.0);
@@ -558,7 +555,7 @@ pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, ink: Rgb
     let (middle, wide) = (band.0 / 2, half.ceil() as i32 + 1);
     for (j, i) in (0..=band.1 / size).flat_map(|j| (-wide..wide).map(move |i| (j, i))) {
         if (i as f32 + 0.5).abs() + hash(i, j) * 2.0 > gone {
-            g.rect(middle + i * size, j * size, size, size, BACKGROUND);
+            g.rect(middle + i * size, j * size, size, size, k.back);
         }
     }
     let mut field = Field {
@@ -566,7 +563,7 @@ pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, ink: Rgb
         size: s,
         x: (middle - COLS / 2 * size) as f32,
         y: (top + size) as f32,
-        ink,
+        k: *k,
         reach: COLS as f32,
     };
     if word {
@@ -575,11 +572,15 @@ pub fn leave(p: f32, band: (i32, i32), top: i32, word: bool, size: i32, ink: Rgb
     for (c, r) in places() {
         let from = (c as f32 + 0.5 - COLS as f32 / 2.0).abs();
         if !word && stays(c) > gone {
-            field.dot(c, r, 1.0, TONES[r as usize]);
+            field.dot(c, r, 1.0, k.tones[r as usize]);
         }
         let e = gone - from - hash(c, r) * 2.0;
         if e > 0.0 && e < 2.0 {
-            let color = if hash(c, r + 90) < 0.2 { ink } else { TONES[4] };
+            let color = if hash(c, r + 90) < 0.2 {
+                k.ink
+            } else {
+                k.tones[4]
+            };
             let (x, y) = (field.x as i32 + c * size, field.y as i32 + r * size);
             field.g.frame(x + 1, y + 1, (size - 3).max(1), color);
         }
@@ -618,7 +619,7 @@ impl Opening {
         brief || t >= HOLE
     }
 
-    pub fn draw(&mut self, t: f32, brief: bool, ink: Rgb) -> Image {
+    pub fn draw(&mut self, t: f32, brief: bool, k: &Paper) -> Image {
         let (w, h) = self.size;
         let s = self.tile;
         self.last.swap(0, 1);
@@ -638,23 +639,23 @@ impl Opening {
             let open = hole.map_or(-1.0, |p| ease(p, 1.4) * far - from - hash(x, y) * 1.4);
             if open < 0.0 {
                 if brief {
-                    g.rect(x * s, y * s, s, s, BACKGROUND);
+                    g.rect(x * s, y * s, s, s, k.back);
                 } else {
-                    self.field(&mut g, t, (x, y), (cols, rows), ink);
+                    self.field(&mut g, t, (x, y), (cols, rows), k);
                 }
             } else if open < 2.2 {
                 let kind = hash(x, y + 90);
                 let gap = (s as f32 * if open < 1.0 { 0.12 } else { 0.03 }).round() as i32;
                 let side = s - 1 - 2 * gap;
                 if open < 1.0 {
-                    g.rect(x * s, y * s, s, s, BACKGROUND);
+                    g.rect(x * s, y * s, s, s, k.back);
                 } else {
                     g.fill(x * s, y * s, s, s, Rgba8Pixel::default());
                 }
                 let color = if kind < 0.2 {
-                    ink
+                    k.ink
                 } else {
-                    TONES[2 + (kind * 4.0) as usize]
+                    k.tones[2 + (kind * 4.0) as usize]
                 };
                 if kind < 0.2 && open < 1.0 {
                     g.rect(x * s + gap, y * s + gap, side, side, color);
@@ -666,7 +667,7 @@ impl Opening {
             }
         }
         if !brief {
-            self.stamp(&mut g, t, ink);
+            self.stamp(&mut g, t, k);
         }
         self.last[0] = g.pixels.clone();
         g.image()
@@ -679,15 +680,15 @@ impl Opening {
         t: f32,
         (x, y): (i32, i32),
         (cols, rows): (i32, i32),
-        ink: Rgb,
+        k: &Paper,
     ) {
         let s = self.tile;
         // With the joint to the next ones. Nothing is drawn twice, these are most
         // pixels of the window.
         let mut tile = |color| {
             g.rect(x * s, y * s, s - 1, s - 1, color);
-            g.rect(x * s + s - 1, y * s, 1, s, BACKGROUND);
-            g.rect(x * s, y * s + s - 1, s - 1, 1, BACKGROUND);
+            g.rect(x * s + s - 1, y * s, 1, s, k.back);
+            g.rect(x * s, y * s + s - 1, s - 1, 1, k.back);
         };
         let part = |n: i32, share: f32| (n as f32 * share) as i32;
         let (ax, ay) = (part(cols, 0.38), part(rows, 0.42));
@@ -698,34 +699,34 @@ impl Opening {
         let (cw, ch) = self.small.cell;
         let (lx, ly) = (x * s + (s - cw as i32) / 2, y * s + (s - ch as i32) / 2);
         if single {
-            tile(TEXT);
-            g.letter(lx, ly, &self.small, b'+', BACKGROUND);
+            tile(k.tones[0]);
+            g.letter(lx, ly, &self.small, b'+', k.back);
             return;
         }
         let far = ((cols - ax) as f32).hypot((rows - ay) as f32) + 2.0;
         let front = ease((t - 0.45) / 0.5, 1.5) * far;
         let since = front - ((x - ax) as f32).hypot((y - ay) as f32) - hash(x, y) * 1.6;
         if t < 0.45 || since < 0.0 {
-            return tile(BACKGROUND);
+            return tile(k.back);
         }
         if since < 1.3 && front < far {
-            return tile(ink);
+            return tile(k.ink);
         }
-        tile(FIELD);
+        tile(k.surface);
         let away =
             ((x as f32 / cols as f32 - 0.5) * 1.5).hypot((y as f32 / rows as f32 - 0.5) * 1.7);
         let light = (1.1 - away + (hash(x, y + 40) - 0.5) * 0.35).clamp(0.0, 1.0);
         let color = match light {
-            l if l > 0.75 => TONES[5],
-            l if l > 0.45 => DARK,
-            _ => REST,
+            l if l > 0.75 => k.tones[5],
+            l if l > 0.45 => k.dark,
+            _ => k.divider,
         };
         let letter = b" .:-=+*#%@"[(light * 9.9) as usize];
         g.letter(lx, ly, &self.small, letter, color);
     }
 
     /// The name: opens, is typed, is deleted, draws together to a block.
-    fn stamp(&self, g: &mut Canvas, t: f32, ink: Rgb) {
+    fn stamp(&self, g: &mut Canvas, t: f32, k: &Paper) {
         if !(0.95..1.62).contains(&t) {
             return;
         }
@@ -737,7 +738,7 @@ impl Opening {
         let w = ((text as f32 + s * 0.9) * (1.0 - 0.55 * go)).round() as i32;
         let h = (s * 1.8 * (0.08 + 0.92 * up) * (1.0 + 0.45 * go)).round() as i32;
         let (x, y) = ((g.w - w) / 2, (g.h - h) / 2);
-        g.rect(x, y, w, h, ink);
+        g.rect(x, y, w, h, k.ink);
         if up < 1.0 {
             return;
         }
@@ -747,8 +748,8 @@ impl Opening {
         for i in 0..(w + step - 1) / step {
             let (from, wide) = (x + i * step, step.min(w - i * step));
             let (above, below) = (tear(i, 60), tear(i, 61));
-            g.rect(from, y - above, wide, above, ink);
-            g.rect(from, y + h, wide, below, ink);
+            g.rect(from, y - above, wide, above, k.ink);
+            g.rect(from, y + h, wide, below, k.ink);
         }
         let crumb = (s / 8.0).round() as i32;
         for i in 0..5 {
@@ -759,7 +760,7 @@ impl Opening {
                 x + w + off
             };
             let cy = y + (hash(i, 72) * h as f32 * 0.9) as i32;
-            g.rect(cx, cy, crumb, crumb, ink);
+            g.rect(cx, cy, crumb, crumb, k.ink);
         }
         let typed = if t < 1.4 {
             (t - 1.02) / 0.015
@@ -769,7 +770,7 @@ impl Opening {
         if go == 0.0 {
             for (i, letter) in NAME.bytes().take(typed.max(0.0) as usize).enumerate() {
                 let left = (g.w - text) / 2 + i as i32 * cw;
-                g.letter(left, (g.h - ch) / 2, &self.large, letter, BACKGROUND);
+                g.letter(left, (g.h - ch) / 2, &self.large, letter, k.back);
             }
         }
     }
@@ -779,7 +780,12 @@ impl Opening {
 mod tests {
     use super::*;
 
-    const INK: Rgb = [255, 0, 0];
+    fn k() -> Paper {
+        Paper {
+            ink: [255, 0, 0],
+            ..crate::colors::paper(0, false)
+        }
+    }
 
     fn pixels(image: &Image) -> Vec<Rgba8Pixel> {
         image.to_rgba8_premultiplied().unwrap().as_slice().to_vec()
@@ -802,15 +808,15 @@ mod tests {
                         None,
                         false,
                         10,
-                        INK,
+                        &k(),
                         still,
                     ));
                     // The rows in the middle, which the pulse does not move away.
                     for (c, r) in (0..COLS).flat_map(|c| [(c, 2), (c, 3)]) {
-                        let full = [TONES[r as usize], TEXT].contains(&tile(&px, c, r));
+                        let full = [k().tones[r as usize], k().tones[0]].contains(&tile(&px, c, r));
                         assert_eq!(full, from_start(c, r) < columns, "{share} {t} {c} {r}");
                     }
-                    let ink = px.iter().any(|p| [p.r, p.g, p.b] == INK);
+                    let ink = px.iter().any(|p| [p.r, p.g, p.b] == k().ink);
                     assert!(!ink || (share < 1.0 && !still), "{share} {t}");
                 }
             }
@@ -821,11 +827,11 @@ mod tests {
     fn nothing_lies_outside_the_opening_brackets() {
         for (t, share) in (0..12).flat_map(|t| [(t, None), (t, Some(0.0)), (t, Some(0.5))]) {
             let t = t as f32 * 0.02;
-            let px = pixels(&block(t, share, None, false, 10, INK, false));
+            let px = pixels(&block(t, share, None, false, 10, &k(), false));
             let reach = (1.0 + ease(t / 0.25, 2.2) * 14.4) * 10.0 + 11.0;
             for (i, p) in px.iter().enumerate() {
                 let from = ((i % 340) as f32 - 170.0).abs();
-                assert!(from < reach || p.r == BACKGROUND[0], "{t} {share:?}");
+                assert!(from < reach || p.r == k().back[0], "{t} {share:?}");
             }
         }
     }
@@ -833,7 +839,7 @@ mod tests {
     #[test]
     fn loop_has_no_seam() {
         for t in [2.41, 3.1, 3.7, 4.3] {
-            let at = |t| pixels(&block(t, None, None, false, 10, INK, false));
+            let at = |t| pixels(&block(t, None, None, false, 10, &k(), false));
             assert!(at(t) == at(t + 4.0 * WAVE), "{t}");
         }
     }
@@ -841,12 +847,12 @@ mod tests {
     #[test]
     fn block_fills_up_and_then_leaves() {
         for share in [None, Some(0.3), Some(1.0)] {
-            let px = pixels(&block(3.0, share, Some(FULL_BLOCK), false, 10, INK, false));
-            assert!(places().all(|(c, r)| tile(&px, c, r) == TONES[r as usize]));
+            let px = pixels(&block(3.0, share, Some(FULL_BLOCK), false, 10, &k(), false));
+            assert!(places().all(|(c, r)| tile(&px, c, r) == k().tones[r as usize]));
         }
         for band in [(340, 124), (2000, 124), (379, 90)] {
             for word in [false, true] {
-                let at = |p| pixels(&leave(p, band, 8, word, 10, INK));
+                let at = |p| pixels(&leave(p, band, 8, word, 10, &k()));
                 assert!(at(0.0).iter().all(|p| p.a == 255), "{band:?}");
                 assert!(at(0.5).iter().any(|p| p.a == 0), "{band:?}");
                 assert!(at(1.0).iter().all(|p| p.a == 0), "{band:?}");
@@ -861,7 +867,7 @@ mod tests {
         // Tiles of 40 pixels: a quarter is 10.
         for (since, still) in [(1.0, false), (WORD, false), (0.0, true)] {
             let done = Some(FULL_BLOCK + since);
-            let px = pixels(&block(9.0, Some(1.0), done, true, 40, INK, still));
+            let px = pixels(&block(9.0, Some(1.0), done, true, 40, &k(), still));
             let mut left = 0;
             for (wide, holes) in COMPLETED {
                 for (x, y) in (0..wide).flat_map(|x| (0..24).map(move |y| (x, y))) {
@@ -870,9 +876,9 @@ mod tests {
                         .any(|h| (h.0..h.0 + h.2).contains(&x) && (h.1..h.1 + h.3).contains(&y));
                     let p = px[((40 + y * 10 + 7) * 34 * 40 + 80 + (left + x) * 10 + 7) as usize];
                     let color = if empty {
-                        BACKGROUND
+                        k().back
                     } else {
-                        TONES[y as usize / 4]
+                        k().tones[y as usize / 4]
                     };
                     assert_eq!([p.r, p.g, p.b], color, "{since} {left} {x} {y}");
                 }
@@ -887,7 +893,7 @@ mod tests {
                 Some(FULL_BLOCK),
                 word,
                 10,
-                INK,
+                &k(),
                 false,
             ))
         };
@@ -899,16 +905,16 @@ mod tests {
         for size in [(760, 520), (300, 1300), (2500, 400), (1, 1)] {
             let mut o = Opening::new(size, 1.0).unwrap();
             for (brief, end) in [(false, FULL), (true, BRIEF)] {
-                let first = pixels(&o.draw(0.0, brief, INK));
+                let first = pixels(&o.draw(0.0, brief, &k()));
                 assert!(first.iter().all(|p| p.a == 255), "{size:?} {brief}");
-                let last = pixels(&o.draw(end, brief, INK));
+                let last = pixels(&o.draw(end, brief, &k()));
                 assert!(last.iter().all(|p| p.a == 0), "{size:?} {brief}");
                 for i in [5, 12, 17, 19] {
                     // Nothing is left of the pictures drawn there before.
                     let t = end * i as f32 / 20.0;
-                    let new = Opening::new(size, 1.0).unwrap().draw(t, brief, INK);
+                    let new = Opening::new(size, 1.0).unwrap().draw(t, brief, &k());
                     assert!(
-                        pixels(&o.draw(t, brief, INK)) == pixels(&new),
+                        pixels(&o.draw(t, brief, &k())) == pixels(&new),
                         "{size:?} {t}"
                     );
                 }
