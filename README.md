@@ -1,14 +1,26 @@
 # Lettermural
 Turns your own pictures and videos into ASCII and plays them behind the desktop icons of Windows 10 and 11.
 
-**State: settings window, converter and wallpaper work.** Nothing to install yet: `cargo build --release`, then start `target/release/lettermural.exe`.
+Try it in the browser: https://lettermural.phamnguyen.dev
+
+## Download
+From [Releases](https://github.com/kazei1211/lettermural/releases), for Windows 10 22H2 and 11, 64-bit:
+
+- `lettermural-VERSION-setup.exe` installs for your user account, without administrator rights
+- `lettermural.exe` runs from any folder
+
+**Windows will warn you**, because the files are not signed: a certificate costs money every year. "More info", then "Run anyway" starts them. To check that a download is unchanged, compare `Get-FileHash FILE` in PowerShell with `SHA256SUMS.txt` on the release page. Or build it yourself: `cargo build --release`.
+
+Uninstall in Windows' settings; it asks before it deletes your settings and converted wallpapers. For the single file: `lettermural remove --all`, then delete the file. Your original pictures and videos are never touched.
+
+Early version, tested by one person on one PC with Windows 11. Not tried yet: Windows 10, a full day without a break, screens plugged in and out, other graphics cards. Please report what breaks under [Issues](https://github.com/kazei1211/lettermural/issues).
 
 ## Settings window
 Start `lettermural` without a command. Drop in a picture or video, adjust it in the live preview, press Apply. The desktop does not change before that, and closing the window leaves the wallpaper running. Its look is described in [DESIGN.md](DESIGN.md).
 
 - Files are opened only by separate processes with limits on memory and processor. The original stays where it is.
 - Settings and converted wallpapers: `%LOCALAPPDATA%\Lettermural`. "Start with Windows" adds one entry for the current user.
-- `lettermural start` plays what was applied last.
+- `lettermural start` plays what was applied last, `lettermural quit` ends the wallpaper.
 - The preview of a video plays while the window is in front. In the timeline below it you look around in the video and choose the section that becomes the wallpaper, up to the full length (at most an hour).
 - Drag the preview to choose the visible part, the wheel zooms. "All" shows all screens as they lie on the desktop.
 - "Settings" has light and dark colors, themes, the start with Windows, the opening, animations, version and the links to GitHub. Lettermural never goes online itself; the links open in your browser.
@@ -41,6 +53,15 @@ The program has windows, so PowerShell shows its output but does not wait for it
 - `tools/measure.ps1` measures graphics card, processor and memory (Nvidia only)
 - `tools/clock.ps1` logs the card's clock and power second by second
 - `tools/desktop-test.ps1` measures the visible wallpaper on an empty desktop
+
+## Security
+- No internet, no account, no tracking, no administrator rights.
+- Pictures and videos are opened with the readers of Windows, in a separate process that may use 1 GB of memory and 10 % of the processor and start no other program. It is not a full sandbox: it runs with the rights of your account, so keep Windows up to date.
+- Libraries are loaded from Windows' own folder only.
+- Found a hole? Please report it privately: "Security" on GitHub, "Report a vulnerability".
+
+## Releasing
+`tools/release.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) builds the program, the installer, the licenses of the libraries and the checksums into `target/release-files`. `tools/setup-test.ps1` installs, updates and uninstalls it with settings of its own.
 
 ## Tests
 `cargo test`, and `cargo test limits_hold -- --ignored` for the limits of the converter. `tools/play-test.ps1` tests the running wallpaper: pauses, menu, lost windows, leaks; `tools/window-test.ps1` tests the settings window (build with `--release` first; `LETTERMURAL_EXE` names another program file). Both set `LETTERMURAL_HOME`: own settings, and a wallpaper you have running is left alone. `LETTERMURAL_STILL` acts as if Windows' animation effects were off.
