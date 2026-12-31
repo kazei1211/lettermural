@@ -1,9 +1,16 @@
-//! Prototype: plays made-up moving characters behind the desktop icons to
-//! measure what that costs. Ends by itself.
+//! `convert` turns a picture or video into a wallpaper file. Without a command:
+//! the prototype, which plays made-up moving characters behind the desktop
+//! icons to measure what that costs, and ends by itself.
 
+mod convert;
 mod desktop;
+mod glyphs;
+mod letters;
+mod media;
+mod pack;
 mod render;
 mod scene;
+mod shrink;
 
 use render::{Gpu, Pane};
 use scene::Kind;
@@ -118,7 +125,7 @@ fn run(o: &Options) -> Result<()> {
         for screen in &screens {
             panes.push(Pane::new(&gpu, host, screen, class)?);
         }
-        let loops: Vec<Vec<Vec<scene::Cell>>> = panes
+        let loops: Vec<Vec<Vec<pack::Cell>>> = panes
             .iter()
             .map(|p| {
                 let count = if o.kind == Kind::Still { 1 } else { FRAMES };
@@ -188,8 +195,22 @@ fn run(o: &Options) -> Result<()> {
 }
 
 fn main() {
-    let Some(options) = options(std::env::args().skip(1)) else {
-        eprintln!("{USAGE}");
+    let mut args = std::env::args().skip(1).peekable();
+    let command = args.next_if(|a| a == "convert" || a == "frame");
+    if let Some(command) = command {
+        let result = if command == "convert" {
+            convert::run(args)
+        } else {
+            convert::frame(args)
+        };
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let Some(options) = options(args) else {
+        eprintln!("{USAGE}\n{}", convert::USAGE);
         std::process::exit(2);
     };
     if let Err(e) = run(&options) {

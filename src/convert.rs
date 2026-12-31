@@ -1,0 +1,341 @@
+//! `letterpane convert`: one picture or video in, one wallpaper file out.
+//! Runs as its own process with fixed limits, because files can be harmful.
+
+use crate::glyphs::Set;
+use crate::letters::{Colors, Look, Painter, Rgb, Zone};
+use crate::media::{self, Kind, Result, SECOND, Step, Video, Want};
+use crate::pack::{Info, Reader, Writer};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFStartup};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::Threading::*;
+use windows::core::PCWSTR;
+
+pub const USAGE: &str =
+    "letterpane convert FROM TO --screen W H [--size s|m|l] [--set ascii|blocks|dots]
+    [--mono | --original | --accent PICK,TOLERANCE,ACCENT[,LEFT,TOP,WIDTH,HEIGHT]]...
+    [--contrast N] [--focus X Y] [--text COLOR] [--background COLOR]
+    [--start SECONDS] [--seconds N] [--fps N]
+  Colors as RRGGBB, shares and tolerance from 0 to 1. Up to 8 --accent, the first one wins.";
+
+const MAX_SECONDS: f64 = 60.0;
+const MAX_ZONES: usize = 8;
+
+#[derive(Clone)]
+struct Order {
+    from: PathBuf,
+    to: PathBuf,
+    screen: (usize, usize),
+    cell: (usize, usize),
+    look: Look,
+    focus: (f64, f64),
+    start: f64,
+    seconds: f64,
+    fps: u8,
+}
+
+fn color(text: &str) -> Option<Rgb> {
+    let n = u32::from_str_radix(text, 16)
+        .ok()
+        .filter(|_| text.len() == 6 && text.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+fn zone(text: &str) -> Option<Zone> {
+    let parts: Vec<&str> = text.split(',').collect();
+    let share = |s: &&str| s.parse().ok().filter(|v| (0.0..=1.0).contains(v));
+    let area = match parts.len() {
+        3 => vec![0.0, 0.0, 1.0, 1.0],
+        7 => parts[3..].iter().map(share).collect::<Option<Vec<f32>>>()?,
+        _ => return None,
+    };
+    Some(Zone {
+        pick: color(parts[0])?,
+        tolerance: share(&parts[1])?,
+        accent: color(parts[2])?,
+        area: area.try_into().ok()?,
+    })
+}
+
+fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
+    let mut o = Order {
+        from: args.next()?.into(),
+        to: args.next()?.into(),
+        screen: (0, 0),
+        cell: (8, 16),
+        look: Look {
+            set: Set::Ascii,
+            colors: Colors::Mono,
+            contrast: 1.0,
+            text: [0xF0, 0xEE, 0xEA],
+            background: [0x0B; 3],
+        },
+        focus: (0.5, 0.5),
+        start: 0.0,
+        seconds: MAX_SECONDS,
+        fps: 15,
+    };
+    while let Some(arg) = args.next() {
+        let mut number = |low: f64, high: f64| {
+            args.next()?
+                .parse()
+                .ok()
+                .filter(|v: &f64| (low..=high).contains(v))
+        };
+        match arg.as_str() {
+            "--screen" => {
+                o.screen = (
+                    number(64.0, 16384.0)? as usize,
+                    number(64.0, 16384.0)? as usize,
+                );
+            }
+            "--contrast" => o.look.contrast = number(0.1, 5.0)? as f32,
+            "--focus" => o.focus = (number(0.0, 1.0)?, number(0.0, 1.0)?),
+            "--start" => o.start = number(0.0, 1e6)?,
+            "--seconds" => o.seconds = number(0.1, MAX_SECONDS)?,
+            "--fps" => o.fps = number(1.0, 60.0)? as u8,
+            "--mono" => o.look.colors = Colors::Mono,
+            "--original" => o.look.colors = Colors::Original,
+            "--accent" => {
+                let zone = zone(&args.next()?)?;
+                match &mut o.look.colors {
+                    Colors::Selective(zones) if zones.len() < MAX_ZONES => zones.push(zone),
+                    Colors::Selective(_) => return None,
+                    other => *other = Colors::Selective(vec![zone]),
+                }
+            }
+            "--text" => o.look.text = color(&args.next()?)?,
+            "--background" => o.look.background = color(&args.next()?)?,
+            "--size" => {
+                o.cell = match args.next()?.as_str() {
+                    "s" => (6, 12),
+                    "m" => (8, 16),
+                    "l" => (12, 24),
+                    _ => return None,
+                }
+            }
+            "--set" => {
+                o.look.set = match args.next()?.as_str() {
+                    "ascii" => Set::Ascii,
+                    "blocks" => Set::Blocks,
+                    "dots" => Set::Dots,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    (o.screen.0 > 0).then_some(o)
+}
+
+/// Under 10 % processor, 1 GB memory, no other programs, and at an efficient
+/// clock. Held by Windows, whatever the file makes the readers do.
+fn limit() -> windows::core::Result<()> {
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null())?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        limits.ProcessMemoryLimit = 1 << 30;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )?;
+        let rate = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 900 },
+        };
+        SetInformationJobObject(
+            job,
+            JobObjectCpuRateControlInformation,
+            (&raw const rate).cast(),
+            size_of_val(&rate) as u32,
+        )?;
+        // The handle stays open on purpose: the limits last as long as the process.
+        AssignProcessToJobObject(job, GetCurrentProcess())?;
+        let slow = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const slow).cast(),
+            size_of_val(&slow) as u32,
+        )?;
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+    }
+}
+
+/// Must run once before pictures and videos are read.
+pub fn prepare() -> windows::core::Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        MFStartup(MF_VERSION, MFSTARTUP_LITE)
+    }
+}
+
+fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
+    let (cols, rows) = (o.screen.0.div_ceil(o.cell.0), o.screen.1.div_ceil(o.cell.1));
+    let shape = (cols * o.cell.0) as f64 / (rows * o.cell.1) as f64;
+    let want = Want {
+        cols,
+        rows,
+        shape,
+        focus: o.focus,
+    };
+    let info = Info {
+        cell: o.cell,
+        cols,
+        rows,
+        set: o.look.set,
+        fps: o.fps,
+        frames: 0,
+    };
+    let painter = |survey: &[_]| Painter::new(o.look.clone(), (cols, rows), o.cell, survey);
+
+    if kind != Kind::Mp4 {
+        let samples = media::picture(&o.from, kind, &want)?;
+        let mut painter = painter(std::slice::from_ref(&samples))?;
+        let mut writer = Writer::new(to, info, painter.palette())?;
+        writer.add(painter.paint(&samples))?;
+        return Ok(writer.finish()?);
+    }
+
+    let mut video = Video::open(&o.from, card)?;
+    let start = (o.start * SECOND as f64) as i64;
+    let length = (video.length.saturating_sub(start)).min((o.seconds * SECOND as f64) as i64);
+    if length <= 0 {
+        return Err("The start lies behind the end of the video.".into());
+    }
+    // A look at pictures from the whole part, at key frames because that is quick.
+    const LOOKS: i64 = 12;
+    let mut survey = Vec::new();
+    for i in 0..LOOKS {
+        video.seek(start + length * i / LOOKS)?;
+        if video.step(0)? == Step::New {
+            survey.push(video.samples(&want)?);
+        }
+    }
+    let mut painter = painter(&survey)?;
+    drop(survey);
+    let mut writer = Writer::new(to, info, painter.palette())?;
+    video.seek(start)?;
+    // Rounded: 2 seconds often are stored as 1.99999.
+    let count = ((length * i64::from(o.fps) + SECOND / 2) / SECOND).max(1);
+    let mut last = Vec::new();
+    for i in 0..count {
+        match video.step(start + i * SECOND / i64::from(o.fps))? {
+            Step::New => last = painter.paint(&video.samples(&want)?).to_vec(),
+            Step::Same => {}
+            Step::End => break,
+        }
+        writer.add(&last)?;
+        if (i + 1) * 100 / count > i * 100 / count {
+            println!("{} %", (i + 1) * 100 / count);
+        }
+    }
+    let frames = writer.finish()?;
+    if frames == 0 {
+        return Err("The video contains no pictures.".into());
+    }
+    Ok(frames)
+}
+
+/// Writes next to the target first, so a fault never leaves half a file or
+/// destroys the old one.
+fn safely(o: &Order) -> Result<u32> {
+    let kind = media::kind(&o.from)?;
+    let mut part = o.to.clone().into_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let result = convert(o, kind, true, &part)
+        // Without a usable card, or with a video it cannot decode.
+        .or_else(|e| {
+            if kind == Kind::Mp4 {
+                convert(o, kind, false, &part)
+            } else {
+                Err(e)
+            }
+        })
+        .and_then(|frames| Ok(std::fs::rename(&part, &o.to).map(|()| frames)?));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
+pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
+    let order = order(args).ok_or(USAGE)?;
+    limit()?;
+    prepare()?;
+    let frames = safely(&order)?;
+    println!("done, {frames} frames");
+    Ok(())
+}
+
+/// `letterpane frame FILE NUMBER PICTURE.bmp`: shows one frame as it will look.
+pub fn frame(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut next = || {
+        args.next()
+            .ok_or("letterpane frame FILE NUMBER PICTURE.bmp")
+    };
+    let (from, number, to) = (next()?, next()?.parse::<u32>()?, next()?);
+    let mut reader = Reader::open(Path::new(&from))?;
+    let Info {
+        cell: (cw, ch),
+        cols,
+        rows,
+        set,
+        frames,
+        ..
+    } = reader.info;
+    for _ in 0..number % frames {
+        reader.next()?;
+    }
+    let palette = reader.palette;
+    let cells = reader.next()?;
+    let ink = set.ink((cw, ch))?;
+    let (w, h) = (cols * cw, rows * ch);
+    let mut out = std::io::BufWriter::new(std::fs::File::create(to)?);
+    out.write_all(b"BM")?;
+    for n in [
+        54 + w * h * 4,
+        0,
+        54,
+        40,
+        w,
+        h.wrapping_neg(),
+        1 | 32 << 16,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        out.write_all(&(n as u32).to_le_bytes())?;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let [letter, color] = cells[y / ch * cols + x / cw];
+            let at = y % ch * cw * set.count() + usize::from(letter) * cw + x % cw;
+            let share = u32::from(ink[at]);
+            let (back, front) = (palette[0], palette[usize::from(color)]);
+            let mix =
+                |i: usize| (u32::from(back[i]) * (255 - share) + u32::from(front[i]) * share) / 255;
+            out.write_all(&[mix(0) as u8, mix(1) as u8, mix(2) as u8, 255])?;
+        }
+    }
+    Ok(out.flush()?)
+}
+
+#[cfg(test)]
+#[path = "convert_tests.rs"]
+mod tests;

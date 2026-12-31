@@ -1,8 +1,9 @@
 //! One window per screen; the graphics card turns the grid into letters.
 
 use crate::desktop::{Host, Screen};
-use crate::scene::{Cell, changed};
-use std::ffi::c_void;
+use crate::glyphs::Set;
+use crate::pack::Cell;
+use crate::scene::changed;
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
@@ -14,7 +15,7 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, Interface, Result, w};
 
@@ -76,61 +77,6 @@ fn texture<T>(
     }
 }
 
-/// Characters 32 to 126 side by side, one byte per pixel.
-fn atlas((cw, ch): (usize, usize)) -> Result<Vec<u8>> {
-    let (width, height) = (cw * 95, ch);
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                biHeight: -(height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        let font = CreateFontW(
-            ch as i32,
-            cw as i32,
-            0,
-            0,
-            FW_BOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            FIXED_PITCH.0 as u32,
-            w!("Consolas"),
-        );
-        let (old_bitmap, old_font) = (
-            SelectObject(dc, bitmap.into()),
-            SelectObject(dc, font.into()),
-        );
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
-        for i in 0..95u16 {
-            let _ = TextOutW(dc, i32::from(i) * cw as i32, 0, &[i + 32]);
-        }
-        let _ = GdiFlush();
-        let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), width * height);
-        let ink = pixels.iter().map(|p| p[1]).collect();
-        SelectObject(dc, old_bitmap);
-        SelectObject(dc, old_font);
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteObject(font.into());
-        let _ = DeleteDC(dc);
-        Ok(ink)
-    }
-}
-
 impl Gpu {
     pub fn new(cell: (usize, usize), palette: &[[u8; 4]; 256]) -> Result<Self> {
         let (mut device, mut context) = (None, None);
@@ -183,7 +129,7 @@ impl Gpu {
                 &device,
                 (cell.0 * 95, cell.1),
                 DXGI_FORMAT_R8_UNORM,
-                Some(&atlas(cell)?),
+                Some(&Set::Ascii.ink(cell)?),
             )?;
             let colors = texture(&device, (256, 1), DXGI_FORMAT_B8G8R8A8_UNORM, Some(palette))?;
 

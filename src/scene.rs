@@ -1,6 +1,6 @@
 //! Made-up moving pictures for the prototype, as grids of (character, color).
 
-pub type Cell = [u8; 2];
+use crate::pack::Cell;
 
 const RAMP: &[u8] = b" .:-=+*#%@";
 pub const WHITE: u8 = 1;
