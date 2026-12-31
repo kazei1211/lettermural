@@ -682,15 +682,22 @@ impl App {
         match &curtain.opening {
             Some(opening) if t < end => ui.set_curtain(opening.draw(t, curtain.brief, ink)),
             _ => {
-                self.lift();
+                self.motion.curtain = None;
+                ui.set_covered(false);
             }
         }
     }
 
-    /// Ends the opening at once. False if there is none.
+    /// Ends the opening at once, and the end of the block for waiting. False if
+    /// there is no opening.
     fn lift(&mut self) -> bool {
+        let ending = self.motion.wait.as_ref().is_some_and(|w| w.done.is_some());
         if let Some(ui) = self.ui.upgrade() {
             ui.set_covered(false);
+            if ending {
+                self.motion.wait = None;
+                ui.set_waiting(false);
+            }
         }
         self.motion.curtain.take().is_some()
     }
@@ -1219,8 +1226,8 @@ pub fn run() -> Result<()> {
 
 fn connect(ui: &Main) {
     ui.window().on_winit_window_event(|_, event| {
-        // Any key, click or file ends the opening. The click does nothing else, as
-        // nobody could see what is below it.
+        // Any key, click or file ends the opening and the end of a wait. A click on the
+        // opening does nothing else, as nobody could see what is below it.
         let mut lifted = false;
         match event {
             WindowEvent::MouseInput {
