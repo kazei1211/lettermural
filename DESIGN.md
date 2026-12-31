@@ -22,5 +22,6 @@ The law for this window. Style: Dither terminal (68), palette: its own black, wa
   - Things arrive tile by tile, fast at first, then slowing; nothing fades, bounces or flashes more than 3 times a second. 30 pictures a second at most, none when nothing waits.
   - Windows' "Animation effects" off: no opening, a still block with share and number, the word stands at once.
 - **Original:** a small picture of the file, the same part as the preview, below a wide screen or beside a tall one, whichever leaves the preview larger. It has the word "Original" and is only looked at.
+- **Zones:** the chosen one has a 2 px frame of ink with square corners to hold. Its middle moves it, its edges size it, everywhere else the picture moves. The pointer shows which.
 - **Words:** sentence case, short, verbs on buttons. Long explanations sit behind an "i".
 - **Hands:** every control works by mouse and keyboard, 28 or more high, focus is a 2 px light frame.

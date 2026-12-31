@@ -102,7 +102,7 @@ try {
     Check 'undo brings the zone back' ([bool](Get-Part $o 'Zone 8'))
     if ($screens -gt 1) {
         Push-Part $o (@((Get-Names $o) -match '^RadioButton\|2  ')[0] -replace '^RadioButton\|')
-        Start-Sleep -Milliseconds 200; Move-In $o 0.8 0.5 0.2 0.5; Shoot $o 'second'
+        Start-Sleep -Milliseconds 200; Move-In $o 0.8 0.08 0.2 0.08; Shoot $o 'second'
     }
     $null = Close-Window $o
     $s = Get-Saved
@@ -112,6 +112,17 @@ try {
     Check 'color and zones are kept' ($zones.Count -eq 8 * $screens -and $zones[1] -match ' 00FF80 ') $zones.Count
     $focus = @($s -match '^focus ')
     if ($screens -gt 1) { Check 'each screen keeps its own part' ($focus[0] -eq 'focus 0.5 0.5' -and $focus[1] -ne $focus[0]) ($focus -join ', ') }
+
+    # A zone is still in reach after its color was changed.
+    New-Home 'zone' $file; $o = Open-Window; $null = Wait-Text $o '*Not on your desktop yet*'
+    [Win]::Size($o.Window, 1180, 1200); Start-Sleep -Milliseconds 300; Push-Part $o 'Selective'
+    Push-Part $o 'Limit to a zone'; Move-In $o 0.2 0.2 0.5 0.5
+    Push-Part $o 'New color: Blue'; Move-In $o 0.35 0.35 0.55 0.45; Shoot $o 'moved'
+    Move-In $o 0.7 0.6 0.8 0.9; Move-In $o 0.1 0.1 0.2 0.2
+    $null = Close-Window $o
+    $zone = @((Get-Saved) -match '^zone ')[0].Split(' '); $area = $zone[5..8] | ForEach-Object { [double]$_ }
+    $off = (0..3 | ForEach-Object { [math]::Abs($area[$_] - (0.4, 0.3, 0.4, 0.6)[$_]) } | Measure-Object -Maximum).Maximum
+    Check 'a zone moves and grows after its color changed' ($off -lt 0.02) ($area -join ' ')
 
     foreach ($case in @("$dir\broken.png", '*not a JPG, PNG or MP4*'), @("$dir\half.png", '*damaged*'), @("$dir\gone.png", '*no longer there*')) {
         New-Home 'error' "screen`npath $($case[0])"

@@ -74,6 +74,8 @@ export component Main inherits Window {
     in property <int> tool;
     callback set-tool(int);
     callback pointer(int, float, float); // 0 down, 1 moved, 2 up
+    // What of a zone is below the pointer: 0 nothing, 5 its middle, else a side.
+    pure callback hold(Frame, float, float, float, float) -> int;
     callback arrow(int, int, bool);
 
     in property <color> pick;
@@ -236,10 +238,24 @@ export component Main inherits Window {
                                         background: i == root.zone ? Ink.accent : Ink.text;
                                         Text { text: i + 1; color: Ink.bg; font-size: 13px; font-weight: 700; }
                                     }
+                                    // The corners to hold; the number stands in the first one.
+                                    for at in i == root.zone ? [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }] : []: Rectangle {
+                                        x: at.x * (parent.width - self.width);
+                                        y: at.y * (parent.height - self.height);
+                                        width: 8px;
+                                        height: 8px;
+                                        background: Ink.accent;
+                                    }
                                 }
                             }
                             touch := TouchArea {
-                                mouse-cursor: root.tool == 0 ? move : crosshair;
+                                property <int> held: root.mode == 2 && root.zone < root.zones.length ? root.hold(root.zones[root.zone], self.width / 1px, self.height / 1px, self.mouse-x / self.width, self.mouse-y / self.height) : 0;
+                                mouse-cursor: root.tool != 0 ? crosshair
+                                    : self.held == 1 || self.held == 9 ? nwse-resize
+                                    : self.held == 3 || self.held == 7 ? nesw-resize
+                                    : self.held == 2 || self.held == 8 ? ew-resize
+                                    : self.held == 4 || self.held == 6 ? ns-resize
+                                    : move;
                                 pointer-event(e) => {
                                     if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                                         hands.focus();
@@ -323,7 +339,7 @@ export component Main inherits Window {
                         if root.loaded && !root.loading: Words {
                             horizontal-stretch: 1;
                             overflow: elide;
-                            text: root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : "Drag to choose the visible part.";
+                            text: root.tool == 1 ? "Click the color to replace. Esc cancels." : root.tool == 2 ? "Drag over the part for zone " + (root.zone + 1) + ". Esc ends." : root.mode == 2 && root.zones.length > 0 ? "Drag the zone, its edges or the picture." : "Drag to choose the visible part.";
                         }
                     }
                 }
@@ -409,7 +425,7 @@ export component Main inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 8px;
-                                Label { text: "Zones"; more: "Colors only a part of the picture. Up to 8 zones, each with its own colors and tolerance. Where zones overlap, the lower number wins. Everything outside stays plain."; }
+                                Label { text: "Zones"; more: "Colors only a part of the picture. Up to 8 zones, each with its own colors and tolerance. Drag a zone in the preview to move it, its edges and corners to change its size. Where zones overlap, the lower number wins. Everything outside stays plain."; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;

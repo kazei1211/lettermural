@@ -58,6 +58,8 @@ const ACCENTS: [(&str, Rgb); 5] = [
 ];
 const UNDO_STEPS: usize = 50;
 const MIN_ZONE: f32 = 0.02;
+/// How near to the side of a zone a press holds the side, in pixels.
+const REACH: f32 = 8.0;
 /// Time between two pictures of an animation.
 const BEAT: Duration = Duration::from_millis(33);
 /// A shorter wait shows nothing; what is shown stays for a moment.
@@ -83,6 +85,51 @@ struct Job {
 struct Grab {
     at: (f64, f64),
     focus: (f64, f64),
+    /// The zone in the hand: its area, and the side held in each direction.
+    zone: Option<([f32; 4], [i32; 2])>,
+}
+
+/// What a press at a place holds of a zone: in each direction -1 for the left or
+/// upper side, 1 for the other one, 0 for between them. All in shares of the
+/// preview. A zone over the whole preview is not held, or the picture could not be
+/// moved any more.
+fn hold(frame: &Frame, reach: (f32, f32), x: f32, y: f32) -> Option<[i32; 2]> {
+    let (right, below) = (frame.x + frame.w, frame.y + frame.h);
+    if frame.x <= 0.0 && frame.y <= 0.0 && right >= 1.0 && below >= 1.0 {
+        return None;
+    }
+    let side = |from: f32, to: f32, reach: f32, at: f32| {
+        // Also a small zone has a middle.
+        let inner = reach.min((to - from) / 4.0);
+        if at < from - reach || at > to + reach {
+            None
+        } else if at < from + inner {
+            Some(-1)
+        } else {
+            Some(i32::from(at > to - inner))
+        }
+    };
+    Some([
+        side(frame.x, right, reach.0, x)?,
+        side(frame.y, below, reach.1, y)?,
+    ])
+}
+
+/// Start and length of a zone in one direction after a side of it, or all of it,
+/// was moved.
+fn drag(from: f32, length: f32, side: i32, by: f32) -> (f32, f32) {
+    let to = from + length;
+    match side {
+        -1 => {
+            let from = (from + by).clamp(0.0, (to - MIN_ZONE).max(0.0));
+            (from, to - from)
+        }
+        1 => (
+            from,
+            (length + by).clamp(MIN_ZONE, (1.0 - from).max(MIN_ZONE)),
+        ),
+        _ => ((from + by).clamp(0.0, (1.0 - length).max(0.0)), length),
+    }
 }
 
 /// Something the user waits for.
@@ -500,18 +547,9 @@ impl App {
 
         // One spot for the whole picture is no zone.
         let areas: Vec<_> = wall.spots.iter().filter_map(|s| s.area).collect();
-        let seen = wall.visible(self.screen());
-        let frames = areas.iter().map(|a| {
-            let [x, y, w, h] = a.map(f64::from);
-            Frame {
-                x: ((x - seen.x) / seen.w) as f32,
-                y: ((y - seen.y) / seen.h) as f32,
-                w: (w / seen.w) as f32,
-                h: (h / seen.h) as f32,
-            }
-        });
+        let frames = self.frames();
         // Rows that stay the same keep the focus of the button in them.
-        for (i, frame) in frames.enumerate() {
+        for (i, frame) in frames.into_iter().enumerate() {
             if i < self.zones.row_count() {
                 self.zones.set_row_data(i, frame);
             } else {
@@ -726,18 +764,35 @@ impl App {
                 }
                 return;
             }
-            let at = if self.tool == 2 { on } else { (x, y) };
+            let zone = if self.tool == 0 {
+                self.take(x, y)
+            } else {
+                None
+            };
+            let at = if self.tool == 2 || zone.is_some() {
+                on
+            } else {
+                (x, y)
+            };
             self.grab = Some(Grab {
                 at,
                 focus: self.wall().focus,
+                zone,
             });
             // A new drag is a new step to undo.
             self.last.0 = "";
         }
-        let Some(Grab { at, focus }) = self.grab else {
+        let Some(Grab { at, focus, zone }) = self.grab else {
             return;
         };
-        if kind == 1 && self.tool == 0 {
+        if let (1, Some(([left, top, w, h], side))) = (kind, zone) {
+            let (x, w) = drag(left, w, side[0], (on.0 - at.0) as f32);
+            let (y, h) = drag(top, h, side[1], (on.1 - at.1) as f32);
+            let area = Some([x, y, w, h]);
+            if self.spot().area != area {
+                self.change_spot("zone", |s| s.area = area);
+            }
+        } else if kind == 1 && self.tool == 0 {
             // The picture follows the hand; without room to move nothing happens.
             let to = |from: f64, by: f64, size: f64| {
                 if size > 0.999 {
@@ -762,6 +817,42 @@ impl App {
                 self.show();
             }
         }
+    }
+
+    /// The zones as the preview shows them.
+    fn frames(&self) -> Vec<Frame> {
+        let seen = self.wall().visible(self.screen());
+        let areas = self.wall().spots.iter().filter_map(|s| s.area);
+        areas
+            .map(|a| {
+                let [x, y, w, h] = a.map(f64::from);
+                Frame {
+                    x: ((x - seen.x) / seen.w) as f32,
+                    y: ((y - seen.y) / seen.h) as f32,
+                    w: (w / seen.w) as f32,
+                    h: (h / seen.h) as f32,
+                }
+            })
+            .collect()
+    }
+
+    /// Takes the zone at a place in the hand: the chosen one before the others.
+    fn take(&mut self, x: f64, y: f64) -> Option<([f32; 4], [i32; 2])> {
+        if self.wall().mode != Mode::Selective {
+            return None;
+        }
+        let ui = self.ui.upgrade()?;
+        let reach = (REACH / ui.get_picture_w(), REACH / ui.get_picture_h());
+        let frames = self.frames();
+        let now = self.zone.min(self.wall().spots.len() - 1);
+        let (zone, side) = std::iter::once(now)
+            .chain(0..frames.len())
+            .find_map(|i| Some((i, hold(frames.get(i)?, reach, x as f32, y as f32)?)))?;
+        if zone != self.zone {
+            self.zone = zone;
+            self.show();
+        }
+        Some((self.spot().area?, side))
     }
 
     /// The same by keyboard.
@@ -1326,6 +1417,12 @@ fn connect(ui: &Main) {
         })
     });
     ui.on_pointer(|kind, x, y| with(|a| a.pointer(kind, x.into(), y.into())));
+    // Which part of the zone is below the pointer, for its shape: 0 is none, then
+    // from the upper left corner downwards.
+    ui.on_hold(|frame, w, h, x, y| {
+        let side = hold(&frame, (REACH / w, REACH / h), x, y);
+        side.map_or(0, |[x, y]| 5 + 3 * x + y)
+    });
     ui.on_arrow(|x, y, size| with(|a| a.arrow(x, y, size)));
     ui.on_set_pick(|t| {
         let color = typed(&t);
@@ -1452,6 +1549,30 @@ mod tests {
             assert_eq!(long.worded(), share.is_some());
             assert!(long.step(at(end - 10), None) && !long.step(at(end + 10), None));
         }
+    }
+
+    #[test]
+    fn a_zone_is_moved_by_its_middle_and_sized_by_its_sides() {
+        let frame = |x, y, w, h| Frame { x, y, w, h };
+        let zone = frame(0.2, 0.2, 0.4, 0.4);
+        let at = |x, y| hold(&zone, (0.02, 0.02), x, y);
+        assert_eq!(at(0.4, 0.4), Some([0, 0]));
+        assert_eq!(at(0.19, 0.4), Some([-1, 0]));
+        assert_eq!(at(0.61, 0.59), Some([1, 1]));
+        assert_eq!(at(0.4, 0.1), None);
+        // A tiny one can still be moved, one over everything leaves the picture free.
+        let tiny = frame(0.5, 0.5, 0.02, 0.02);
+        assert_eq!(hold(&tiny, (0.02, 0.02), 0.51, 0.51), Some([0, 0]));
+        let whole = frame(-0.5, 0.0, 2.0, 1.0);
+        assert_eq!(hold(&whole, (0.02, 0.02), 0.5, 0.5), None);
+
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1e-5;
+        assert!(near(drag(0.2, 0.4, 0, 0.1), (0.3, 0.4)));
+        assert!(near(drag(0.2, 0.4, 0, 0.9), (0.6, 0.4)));
+        assert!(near(drag(0.2, 0.4, -1, 0.1), (0.3, 0.3)));
+        assert!(near(drag(0.2, 0.4, -1, 0.9), (0.6 - MIN_ZONE, MIN_ZONE)));
+        assert!(near(drag(0.2, 0.4, 1, 0.9), (0.2, 0.8)));
+        assert!(near(drag(0.2, 0.4, 1, -0.9), (0.2, MIN_ZONE)));
     }
 
     #[test]
