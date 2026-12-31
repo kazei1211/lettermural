@@ -7,7 +7,7 @@ Try it in the browser: https://lettermural.phamnguyen.dev
 From [Releases](https://github.com/kazei1211/lettermural/releases), for Windows 10 22H2 and 11, 64-bit:
 
 - `lettermural-VERSION-setup.exe` installs for your user account, without administrator rights
-- `lettermural.exe` runs from any folder
+- `lettermural-VERSION.zip` holds `lettermural.exe`, which runs from any folder: unpack it, then start it
 
 **Windows will warn you**, because the files are not signed: a certificate costs money every year. "More info", then "Run anyway" starts them. To check that a download is unchanged, compare `Get-FileHash FILE` in PowerShell with `SHA256SUMS.txt` on the release page. Or build it yourself: `cargo build --release`.
 
@@ -61,7 +61,7 @@ The program has windows, so PowerShell shows its output but does not wait for it
 - Found a hole? Please report it privately: "Security" on GitHub, "Report a vulnerability".
 
 ## Releasing
-`tools/release.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) builds the program, the installer, the licenses of the libraries and the checksums into `target/release-files`. `tools/setup-test.ps1` installs, updates and uninstalls it with settings of its own.
+`tools/release.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) builds the installer, the zip and the checksums into `target/release-files`. `tools/setup-test.ps1` installs, updates and uninstalls it with settings of its own.
 
 ## Tests
 `cargo test`, and `cargo test limits_hold -- --ignored` for the limits of the converter. `tools/play-test.ps1` tests the running wallpaper: pauses, menu, lost windows, leaks; `tools/window-test.ps1` tests the settings window (build with `--release` first; `LETTERMURAL_EXE` names another program file). Both set `LETTERMURAL_HOME`: own settings, and a wallpaper you have running is left alone. `LETTERMURAL_STILL` acts as if Windows' animation effects were off.

@@ -1,5 +1,5 @@
-# Builds what is published, into target\release-files: the program, the installer, the
-# licenses of the libraries in it, and the checksums. Needs Inno Setup 6.
+# Builds into target\release-files. Published are the installer, the zip and the checksums.
+# Needs Inno Setup 6.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot; Set-Location $repo
 $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -37,6 +37,8 @@ $all += '', $line, "Rust standard library (MIT OR Apache-2.0), https://www.rust-
 $version = ($meta.packages | Where-Object name -eq 'lettermural').version
 & $iscc /Q "/DVersion=$version" "/DRepo=$repo" "/DOut=$out" "$PSScriptRoot\setup.iss"
 if ($LASTEXITCODE) { throw 'The installer failed.' }
-$sums = Get-ChildItem $out -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  $($_.Name)" }
+Copy-Item "$repo\LICENSE" "$out\LICENSE.txt"
+Compress-Archive "$out\lettermural.exe", "$out\LICENSE.txt", "$out\THIRD-PARTY.txt" "$out\lettermural-$version.zip"
+$sums = Get-ChildItem "$out\lettermural-*", "$out\lettermural.exe" -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  $($_.Name)" }
 [IO.File]::WriteAllText("$out\SHA256SUMS.txt", ($sums -join "`n") + "`n")
 Get-ChildItem $out | ForEach-Object { '{0,10:N1} KB  {1}' -f ($_.Length / 1KB), $_.Name }
