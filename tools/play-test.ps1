@@ -29,6 +29,12 @@ public static class Lp {
     EnumWindows(add, IntPtr.Zero); EnumChildWindows(GetShellWindow(), add, IntPtr.Zero);
     return found.ToArray();
   }
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
+  public static IntPtr Titled(int pid) {
+    IntPtr found = IntPtr.Zero; var s = new StringBuilder(64);
+    EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == pid && IsWindowVisible(w)) { GetWindowText(w, s, 64); if (s.ToString() == "Letterpane") found = w; } return true; }, IntPtr.Zero);
+    return found;
+  }
   public static double Menu(uint pid, IntPtr owner, uint key) {
     var t = Stopwatch.StartNew();
     PostMessage(owner, 0x8000, (IntPtr)((300 << 16) | 100), (IntPtr)((1 << 16) | 0x7B));
@@ -50,6 +56,8 @@ $exe = Join-Path (Split-Path $PSScriptRoot) 'target\release\letterpane.exe'
 $dir = Join-Path $env:TEMP 'letterpane-test'
 $null = New-Item -ItemType Directory -Force $dir
 $script:failed = 0
+# Never the user's own settings.
+$env:LETTERPANE_HOME = "$dir\home-tray"
 function Check($name, $ok, $detail = '') {
     if (-not $ok) { $script:failed++ }
     '{0} {1} {2}' -f $(if ($ok) { 'pass' } else { 'FAIL' }), $name, $detail
@@ -58,6 +66,16 @@ function Start-Wall($log, $more = '--ignore-cover') {
     $p = Start-Process $exe -ArgumentList "play $script:files --seconds 120 $more" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$dir\$log.txt" -RedirectStandardError "$dir\$log.err"
     $null = $p.Handle
     $p
+}
+# The settings window started from the tray, then closed again.
+function Test-Settings($name, $open) {
+    $before = @(Get-Process letterpane).Id
+    & $open
+    $t = [Diagnostics.Stopwatch]::StartNew(); $w = [IntPtr]0
+    while ($w -eq 0 -and $t.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 20; $new = Get-Process letterpane | Where-Object Id -notin $before; if ($new) { $w = [Lp]::Titled($new.Id) } }
+    $ms = $t.ElapsedMilliseconds
+    if ($w -ne 0) { $null = [Lp]::PostMessage($w, 0x10, [IntPtr]0, [IntPtr]0); $null = $new.WaitForExit(4000) }
+    Check $name ($w -ne 0 -and $new.HasExited -and -not $p1.HasExited) "$ms ms"
 }
 function Get-Lines($log) { @(Get-Content "$dir\$log.txt") }
 # Waits until the last line is the wanted one.
@@ -70,9 +88,9 @@ function Send($message, $a = 0, $b = 0) { if (-not [Lp]::PostMessage($script:own
 function Get-Time { $p1.Refresh(); ($p1.Threads | Sort-Object StartTime | Select-Object -First 1).TotalProcessorTime.TotalMilliseconds; $p1.TotalProcessorTime.TotalMilliseconds }
 function Get-Use { $p1.Refresh(); [pscustomobject]@{ Handles = $p1.HandleCount; Gdi = [Lp]::GetGuiResources($p1.Handle, 0); User = [Lp]::GetGuiResources($p1.Handle, 1); MB = [math]::Round($p1.PrivateMemorySize64 / 1MB, 1) } }
 
-$sizes = @(& $exe screens)
+$sizes = @(& $exe screens | ForEach-Object { $_ })
 $i = 0
-$script:files = ($sizes | ForEach-Object { $f = "$dir\part$i.lpw"; & $exe sample $f part $_.Split(' ')[0] $_.Split(' ')[1]; $i++; "`"$f`"" }) -join ' '
+$script:files = ($sizes | ForEach-Object { $f = "$dir\part$i.lpw"; & $exe sample $f part $_.Split(" ")[0] $_.Split(" ")[1] | Out-Null; $i++; "`"$f`"" }) -join ' '
 $p1 = Start-Wall 'one'
 $p2 = $null
 try {
@@ -100,6 +118,8 @@ try {
     Check 'menu resumes' (Wait-Line 'one' 'playing')
     $times = @(1..20 | ForEach-Object { [Lp]::Menu($p1.Id, $owner, 0x1B) } | Sort-Object)
     Check 'menu 20 times' ($times[0] -ge 0 -and $times[-1] -lt 300) "lowest $([math]::Round($times[0])) (-1 not opened, -2 not closed), median $([math]::Round($times[10])) ms, worst $([math]::Round($times[-1])) ms"
+    Test-Settings 'menu opens the settings' { $null = [Lp]::Menu($p1.Id, $owner, 0x53) }
+    Test-Settings 'a click opens the settings' { Send 0x8000 0x640064 0x10400 }
     # Three clicks at once: one menu, still alive afterwards.
     1..3 | ForEach-Object { Send 0x8000 0x640064 0x1007B }
     Start-Sleep -Milliseconds 300

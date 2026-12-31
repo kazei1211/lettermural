@@ -36,7 +36,7 @@ function New-Files($kind, $fps) {
     (& $exe screens | ForEach-Object {
         $file = "$temp\lp-$kind-$fps-$i.lpw"; $i++
         $size = $_.Split(' ')
-        & $exe sample $file $kind $size[0] $size[1] $fps
+        & $exe sample $file $kind $size[0] $size[1] $fps | Out-Null
         "`"$file`""
     }) -join ' '
 }
