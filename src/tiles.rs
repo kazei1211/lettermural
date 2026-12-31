@@ -10,8 +10,11 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 /// Seconds of the full opening and of the short one.
 pub const FULL: f32 = 1.95;
 pub const BRIEF: f32 = 0.45;
-/// Seconds in which the block fills up at the end.
+/// Seconds in which the block fills up at the end, and then opens.
 pub const FILL: f32 = 0.15;
+pub const LEAVE: f32 = 0.3;
+/// Seconds of each of the four movements.
+const WAVE: f32 = 0.6;
 /// Tiles of the block, and of its picture with the brackets around it.
 const COLS: i32 = 30;
 const ROWS: i32 = 6;
@@ -19,12 +22,13 @@ pub const BLOCK: (i32, i32) = (COLS + 4, ROWS + 2);
 
 const TONES: [Rgb; 6] = [
     TEXT,
-    [0xD2, 0xCE, 0xC7],
-    [0xB5, 0xB0, 0xA8],
-    [0x97, 0x92, 0x8A],
+    [0xD8, 0xD4, 0xCD],
+    [0xC0, 0xBB, 0xB3],
+    [0xA8, 0xA3, 0x9A],
+    [0x91, 0x8C, 0x83],
     [0x7A, 0x75, 0x6D],
-    [0x5F, 0x5B, 0x54],
 ];
+const DARK: Rgb = [0x5F, 0x5B, 0x54];
 const REST: Rgb = [0x34, 0x31, 0x2D];
 const FIELD: Rgb = [0x16, 0x15, 0x13];
 /// Size of a tile that is not there yet.
@@ -121,78 +125,281 @@ impl Font {
     }
 }
 
-/// Size in shares of a tile, shift down in tiles, color.
-type Tile = (f32, f32, Rgb);
+/// A tile at x, y with its width and height, in tiles. The last one says that
+/// it touches its neighbor.
+type Pose = (f32, f32, f32, f32, Rgb, bool);
 
-/// One of four patterns that take turns.
-fn pattern(which: i32, c: i32, r: i32) -> Tile {
-    let hole = match which {
-        0 => (c + 2 * r) % 4 == 0,
-        1 => (c + r) % 6 == 0,
-        2 => false,
-        _ => hash(c >> 1, r + 20) < 0.12 || (c > 24 && hash(c, r + 30) < (c - 24) as f32 / 8.0),
-    };
-    if hole {
-        return (DOT, 0.0, REST);
-    }
-    let shift = if which == 2 {
-        let step = ((hash(c >> 1, 50) - 0.5) * 2.0).round() * 0.5;
-        step + (hash(c >> 1, 51) - 0.5) * 0.5
-    } else {
-        0.0
-    };
-    (1.0, shift, TONES[r as usize])
+/// How far a place is from where its row begins: the upper half runs from the
+/// left, the lower half from the right.
+fn from_start(c: i32, r: i32) -> f32 {
+    (if r < 3 { c } else { COLS - 1 - c }) as f32
 }
 
-/// The tile at this place: the upper half runs from the left, the lower half
-/// from the right.
-fn tile(t: f32, share: Option<f32>, done: Option<f32>, ink: Rgb, c: i32, r: i32) -> Tile {
-    let at = (if r < 3 { c } else { COLS - 1 - c }) as f32;
-    let late = at + hash(r, 1) * 2.0;
-    let sweep = |front: f32, new: Tile, old: Tile, long: f32| match front - late {
-        d if d < 0.0 => old,
-        d if d < long => ((1.0 + 2.0 * d / long) / 3.0, 0.0, ink),
-        _ => new,
-    };
-    let rest = (DOT, 0.0, REST);
-    let all = COLS as f32;
-    let now = if let Some(share) = share {
-        // The full tiles end exactly at the share, the front lies beyond.
-        let left = share * all - at;
-        if left >= 1.0 {
-            let mut tile = pattern([0, 1, 3][(t / 1.6) as usize % 3], c, r);
-            let wave = t % 1.6 / 0.5 * (all + 9.0) - late;
-            if wave > 0.0 && wave < 4.0 {
-                tile.2 = TONES[0];
+/// When this group of five columns has its turn.
+fn turn(c: i32) -> f32 {
+    [0.0, 3.0, 1.0, 5.0, 2.0, 4.0][(c / 5) as usize]
+}
+
+/// Where the tile stands in one of the four pictures, None in a hole. The third
+/// squeezes together while `q` goes from 0 to 1.
+fn pose(which: i32, c: i32, r: i32, q: f32) -> Option<Pose> {
+    let (x, y, color) = (c as f32, r as f32, TONES[r as usize]);
+    match which {
+        0 if (c + 2 * r) % 4 == 0 && r != 2 && r != 3 => None,
+        1 if (c + r) % 6 == 0 => None,
+        3 if hash(c >> 1, r + 20) < 0.12 => None,
+        2 => {
+            let e = ease((q - turn(c) * 0.07) / 0.5, 2.2);
+            if (c + r) % 6 == 0 && e < 0.5 {
+                return None;
             }
-            tile
-        } else if share < 1.0 && left > -5.0 {
-            let i = 1.0 - left;
-            let beat = (t * 2.5 - i / 6.0).rem_euclid(1.0);
-            ((0.98 - 0.12 * i - 0.18 * beat).clamp(DOT, 1.0), 0.0, ink)
-        } else {
-            rest
+            let high = 1.0 - 0.16 * (hash(c >> 1, 50) * 3.0).floor() * e;
+            let off = (hash(c >> 1, 51) - 0.5) * 2.0 * e;
+            let top = 3.0 + (y - 3.0) * high + off * (1.0 - high) * 3.0;
+            Some((x, top, 1.0, high, color, false))
         }
-    } else {
-        const WAVE: f32 = 0.6;
-        let k = (t / WAVE) as i32;
-        let old = if k == 0 {
-            rest
-        } else {
-            pattern((k + 3) % 4, c, r)
-        };
-        let front = ease(t % WAVE / (WAVE * 0.8), 2.2) * (all + 9.0);
-        sweep(front, pattern(k % 4, c, r), old, 7.0)
-    };
-    match done {
-        Some(d) => sweep(
-            d / FILL * (all + 5.0),
-            (1.0, 0.0, TONES[r as usize]),
-            now,
-            3.0,
-        ),
-        None => now,
+        _ => Some((x, y, 1.0, 1.0, color, which != 1)),
     }
+}
+
+/// A part of the front that runs over the tiles: small, growing, in ink.
+fn front(d: f32, long: f32, ink: Rgb) -> (f32, Rgb) {
+    ((1.0 + 2.0 * d / long) / 3.0, ink)
+}
+
+/// The place of the 30 x 6 tiles in a picture.
+struct Field {
+    g: Canvas,
+    size: f32,
+    x: f32,
+    y: f32,
+    ink: Rgb,
+    /// Columns further from the middle are not there yet.
+    reach: f32,
+}
+
+impl Field {
+    fn open(&self, x: f32) -> bool {
+        (x + 0.5 - COLS as f32 / 2.0).abs() <= self.reach
+    }
+
+    fn put(&mut self, (x, y, w, h, color, fused): Pose) {
+        let joint = i32::from(!fused);
+        let at = |from: f32, v: f32| (from + v * self.size).round() as i32;
+        let (left, top) = (at(self.x, x), at(self.y, y));
+        let right = (at(self.x, x + w) - joint).max(left + 1);
+        let bottom = (at(self.y, y + h) - joint).max(top + 1);
+        let left = left.max(at(self.x, 0.0));
+        let right = right.min(at(self.x, COLS as f32));
+        self.g.rect(left, top, right - left, bottom - top, color);
+    }
+
+    /// A tile in the middle of its place.
+    fn dot(&mut self, c: i32, r: i32, size: f32, color: Rgb) {
+        let gap = (1.0 - size) / 2.0;
+        self.put((c as f32 + gap, r as f32 + gap, size, size, color, false));
+    }
+
+    /// Length unknown: four pictures in turn, each with its own movement.
+    fn unknown(&mut self, t: f32) {
+        let turns = (t / WAVE) as i32;
+        let q = t % WAVE / WAVE;
+        for r in 0..ROWS {
+            match turns % 4 {
+                0 => self.shoot(q, r, turns == 0),
+                1 => self.glide(q, r),
+                now => {
+                    for c in (0..COLS)
+                        .filter(|c| self.open(*c as f32))
+                        .collect::<Vec<_>>()
+                    {
+                        if now == 2 {
+                            if let Some(p) = pose(2, c, r, q) {
+                                self.put(p);
+                            }
+                        } else {
+                            self.fuse(q, c, r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flat tiles shoot in and grow to their height.
+    fn shoot(&mut self, q: f32, r: i32, first: bool) {
+        let far = ease(q / 0.85, 1.7) * (COLS as f32 + 17.0);
+        for c in 0..COLS {
+            if !self.open(c as f32) {
+                continue;
+            }
+            let d = far - from_start(c, r) - hash(r, 1) * 2.0;
+            let pose = if d < 0.0 {
+                if first {
+                    self.dot(c, r, DOT, REST);
+                    continue;
+                }
+                pose(3, c, r, 1.0)
+            } else if d < 14.0 {
+                let high = 0.34 + 0.6 * d / 14.0;
+                let wide = if d < 3.0 { 0.5 + 0.12 * d } else { 1.0 };
+                let color = if d < 6.0 { self.ink } else { TONES[r as usize] };
+                let (x, y) = (c as f32 + (1.0 - wide) / 2.0, r as f32 + (1.0 - high) / 2.0);
+                (d as i32 != 5).then_some((x, y, wide, high, color, d >= 3.0))
+            } else {
+                pose(0, c, r, 0.0)
+            };
+            if let Some(p) = pose {
+                self.put(p);
+            }
+        }
+    }
+
+    /// The next picture glides over the old one, group after group.
+    fn glide(&mut self, q: f32, r: i32) {
+        let up = r < 3;
+        let at = |c: i32| {
+            let group = (c + r) / 6;
+            let lead = if up { group } else { 5 - group } as f32;
+            let left = (COLS + 2) as f32 * (1.0 - ease((q - lead * 0.05) / 0.62, 2.2));
+            c as f32 + if up { left } else { -left }
+        };
+        let edge = if up { at(0) } else { at(COLS - 1) };
+        for c in 0..COLS {
+            let x = c as f32;
+            let old = if up { x + 1.0 <= edge } else { x >= edge + 1.0 };
+            if old
+                && self.open(x)
+                && let Some(p) = pose(0, c, r, 0.0)
+            {
+                self.put(p);
+            }
+        }
+        for c in 0..COLS {
+            let x = at(c);
+            if x > -1.0
+                && x < COLS as f32
+                && self.open(x)
+                && let Some(mut p) = pose(1, c, r, 0.0)
+            {
+                p.0 = x;
+                if from_start(c, r) < 3.0 && q < 0.6 {
+                    p.4 = self.ink;
+                }
+                self.put(p);
+            }
+        }
+    }
+
+    /// The squeezed columns spring back and join.
+    fn fuse(&mut self, q: f32, c: i32, r: i32) {
+        let e = (q - turn(c) * 0.09 - hash(c, r + 60) * 0.12) / 0.2;
+        let new = e >= 0.0;
+        match pose(if new { 3 } else { 2 }, c, r, 1.0) {
+            Some(mut p) => {
+                if new && e < 1.0 && hash(c, r + 80) < 0.45 {
+                    p.4 = TEXT;
+                }
+                self.put(p);
+            }
+            None if !new => self.dot(c, r, DOT, REST),
+            None => {}
+        }
+    }
+
+    /// Share known: full tiles end exactly there, the front lies beyond it, and
+    /// tiles fly to it through the empty part.
+    fn known(&mut self, t: f32, share: f32, ends: bool) {
+        for (c, r) in places() {
+            if !self.open(c as f32) {
+                continue;
+            }
+            let at = from_start(c, r);
+            let left = share * COLS as f32 - at;
+            let color = TONES[r as usize];
+            if share >= 1.0 {
+                self.dot(c, r, 1.0, color);
+            } else if left >= 1.0 {
+                // A pulse travels to the front, the columns give way to it.
+                let w = t % 1.8 / 0.8 * (share * COLS as f32 + 6.0) - at;
+                let high = if !ends && w > 0.0 && w < 5.0 {
+                    1.0 - 0.3 * (w / 5.0 * std::f32::consts::PI).sin()
+                } else {
+                    1.0
+                };
+                let light = !ends && w > 1.0 && w < 4.0;
+                let top = 3.0 + (r as f32 - 3.0) * high;
+                let color = if light { TEXT } else { color };
+                self.put((c as f32, top, 1.0, high, color, false));
+            } else if left > -5.0 {
+                let i = 1.0 - left;
+                let beat = 0.5 + 0.5 * (std::f32::consts::TAU * (t * 1.25 - i / 6.0)).cos();
+                let size = (0.98 - 0.12 * i - 0.16 * beat).clamp(DOT, 1.0);
+                self.dot(c, r, size, self.ink);
+            } else {
+                self.dot(c, r, DOT, REST);
+            }
+        }
+        let (from, to) = (COLS as f32 - 1.0, share * COLS as f32 + 4.0);
+        if ends || from - to < 2.0 {
+            return;
+        }
+        for (r, i) in (0..ROWS).flat_map(|r| (0..2).map(move |i| (r, i))) {
+            let turns = t / 1.8 + hash(r, 90) + i as f32 / 2.0;
+            let u = turns.fract();
+            if u > 0.9 || hash(turns as i32, r + i * 9) < 0.2 {
+                continue;
+            }
+            let at = from + (to - from) * ease(u / 0.9, 1.6);
+            let x = if r < 3 { at } else { COLS as f32 - 1.0 - at };
+            let high = 0.4 + 0.35 * u;
+            let color = if u > 0.72 { self.ink } else { TONES[5] };
+            let wide = 1.0 + 1.2 * (1.0 - u);
+            if !self.open(x) || !self.open(x + wide - 1.0) {
+                continue;
+            }
+            self.put((x, r as f32 + (1.0 - high) / 2.0, wide, high, color, true));
+        }
+    }
+
+    /// The end: the front runs once over everything and leaves it full.
+    fn fill(&mut self, done: f32) {
+        for (c, r) in places() {
+            let d = done / FILL * (COLS as f32 + 5.0) - from_start(c, r) - hash(r, 1) * 2.0;
+            if d >= 0.0 {
+                self.put((c as f32, r as f32, 1.0, 1.0, BACKGROUND, true));
+                let (size, color) = if d < 3.0 {
+                    front(d, 3.0, self.ink)
+                } else {
+                    (1.0, TONES[r as usize])
+                };
+                self.dot(c, r, size, color);
+            }
+        }
+    }
+
+    /// They start thick in the middle and get thin as they move apart.
+    fn brackets(&mut self, open: f32) {
+        let s = self.size;
+        let thick = ((s * (1.0 - open * 0.86)).round() as i32).max(1);
+        let foot = thick.max((s * 0.45).round() as i32);
+        let (middle, reach) = (
+            (self.x + s * COLS as f32 / 2.0).round() as i32,
+            ((2.0 + open * 14.4) * s).round() as i32,
+        );
+        let (top, size) = (self.y.round() as i32 + s as i32, s as i32);
+        for (x, left) in [(middle - reach, true), (middle + reach - thick, false)] {
+            let inner = if left { x } else { x + thick - foot };
+            self.g.rect(x, top, thick, 4 * size, TEXT);
+            self.g.rect(inner, top, foot, thick, TEXT);
+            self.g
+                .rect(inner, top + 4 * size - thick, foot, thick, TEXT);
+        }
+    }
+}
+
+fn places() -> impl Iterator<Item = (i32, i32)> {
+    (0..ROWS).flat_map(|r| (0..COLS).map(move |c| (c, r)))
 }
 
 /// The block for something that takes time, `t` seconds after it appeared.
@@ -210,39 +417,77 @@ pub fn block(
     let mut g = Canvas::new(BLOCK.0 * size, BLOCK.1 * size);
     g.rect(0, 0, g.w, g.h, BACKGROUND);
     let open = if still { 1.0 } else { ease(t / 0.25, 2.2) };
-    let half = 2.0 + open * 14.4;
-    for (r, c) in (0..ROWS).flat_map(|r| (0..COLS).map(move |c| (r, c))) {
-        if (c as f32 + 0.5 - COLS as f32 / 2.0).abs() > half - 1.0 {
-            continue;
-        }
-        let (share_of, shift, color) = match (still, share) {
-            (false, _) => tile(t, share, done, ink, c, r),
-            (true, None) => pattern(1, c, r),
-            (true, Some(v)) => {
-                let at = if r < 3 { c } else { COLS - 1 - c };
-                if v * COLS as f32 - at as f32 >= 1.0 {
-                    (1.0, 0.0, TONES[r as usize])
-                } else {
-                    (DOT, 0.0, REST)
-                }
+    let mut field = Field {
+        g,
+        size: s,
+        x: 2.0 * s,
+        y: s,
+        ink,
+        reach: 1.0 + open * 14.4,
+    };
+    if still {
+        for (c, r) in places() {
+            let full = match share {
+                _ if done.is_some() => true,
+                Some(v) => v * COLS as f32 - from_start(c, r) >= 1.0,
+                None => (c + r) % 6 != 0,
+            };
+            if full {
+                field.dot(c, r, 1.0, TONES[r as usize]);
+            } else {
+                field.dot(c, r, DOT, REST);
             }
-        };
-        let side = (((s - 1.0) * share_of).round() as i32).max(1);
-        let gap = (size - 1 - side) / 2;
-        let y = ((r as f32 + 1.0 + shift) * s).round() as i32;
-        g.rect((c + 2) * size + gap, y + gap, side, side, color);
+        }
+    } else {
+        match share {
+            Some(share) => field.known(t, share, done.is_some()),
+            None => field.unknown(t),
+        }
+        if let Some(done) = done {
+            field.fill(done);
+        }
     }
-    // The brackets start thick and get thin as they move apart.
-    let thick = ((s * (1.0 - open * 0.86)).round() as i32).max(1);
-    let foot = thick.max((s * 0.45).round() as i32);
-    let (middle, reach) = (g.w / 2, (half * s).round() as i32);
-    for (x, left) in [(middle - reach, true), (middle + reach - thick, false)] {
-        let inner = if left { x } else { x + thick - foot };
-        g.rect(x, 2 * size, thick, 4 * size, TEXT);
-        g.rect(inner, 2 * size, foot, thick, TEXT);
-        g.rect(inner, 6 * size - thick, foot, thick, TEXT);
+    field.brackets(open);
+    field.g.image()
+}
+
+/// The full block leaves: its whole band opens from the middle, tile by tile.
+/// `p` goes from 0 to 1, `top` is where the block lies in the band.
+pub fn leave(p: f32, band: (i32, i32), top: i32, size: i32, ink: Rgb) -> Image {
+    let s = size as f32;
+    let half = band.0 as f32 / s / 2.0;
+    let gone = ease(p, 1.4) * (half + 3.0);
+    let mut g = Canvas::new(band.0, band.1);
+    let (middle, wide) = (band.0 / 2, half.ceil() as i32 + 1);
+    for (j, i) in (0..=band.1 / size).flat_map(|j| (-wide..wide).map(move |i| (j, i))) {
+        if (i as f32 + 0.5).abs() + hash(i, j) * 2.0 > gone {
+            g.rect(middle + i * size, j * size, size, size, BACKGROUND);
+        }
     }
-    g.image()
+    let mut field = Field {
+        g,
+        size: s,
+        x: (middle - COLS / 2 * size) as f32,
+        y: (top + size) as f32,
+        ink,
+        reach: COLS as f32,
+    };
+    for (c, r) in places() {
+        let from = (c as f32 + 0.5 - COLS as f32 / 2.0).abs();
+        if from + hash(c, 7) * 2.0 > gone {
+            field.dot(c, r, 1.0, TONES[r as usize]);
+        }
+        let e = gone - from - hash(c, r) * 2.0;
+        if e > 0.0 && e < 2.0 {
+            let color = if hash(c, r + 90) < 0.2 { ink } else { TONES[4] };
+            let (x, y) = (field.x as i32 + c * size, field.y as i32 + r * size);
+            field.g.frame(x + 1, y + 1, (size - 3).max(1), color);
+        }
+    }
+    if gone < 15.0 {
+        field.brackets(1.0);
+    }
+    field.g.image()
 }
 
 /// The opening over the whole window: the tiles leave the window behind.
@@ -348,8 +593,8 @@ impl Opening {
             ((x as f32 / cols as f32 - 0.5) * 1.5).hypot((y as f32 / rows as f32 - 0.5) * 1.7);
         let light = (1.1 - away + (hash(x, y + 40) - 0.5) * 0.35).clamp(0.0, 1.0);
         let color = match light {
-            l if l > 0.75 => TONES[4],
-            l if l > 0.45 => TONES[5],
+            l if l > 0.75 => TONES[5],
+            l if l > 0.45 => DARK,
             _ => REST,
         };
         let letter = b" .:-=+*#%@"[(light * 9.9) as usize];
@@ -417,43 +662,62 @@ mod tests {
         image.to_rgba8_premultiplied().unwrap().as_slice().to_vec()
     }
 
-    /// Full tiles in the top row and in the bottom row, whose ends are open.
-    fn full(share: f32) -> (usize, usize) {
-        let image = block(1.0, Some(share), None, 10, INK, true);
-        let px = pixels(&image);
-        let count = |row: usize| {
-            (0..COLS as usize)
-                .filter(|c| px[(row * 10 + 1) * 340 + (c + 2) * 10 + 1].r > 0x50)
-                .count()
-        };
-        (count(1), count(6))
+    /// The middle of the tile at this place, tiles being 10 pixels.
+    fn tile(px: &[Rgba8Pixel], c: i32, r: i32) -> Rgb {
+        let p = px[(((r + 1) * 10 + 5) * 340 + (c + 2) * 10 + 5) as usize];
+        [p.r, p.g, p.b]
     }
 
     #[test]
     fn block_ends_at_the_true_share() {
-        assert_eq!(full(0.0), (0, 0));
-        assert_eq!(full(0.5), (15, 15));
-        assert_eq!(full(1.0), (30, 30));
-        for (c, r) in (0..COLS).flat_map(|c| (0..ROWS).map(move |r| (c, r))) {
-            // Moving: nothing beyond the share looks done, only the front.
-            let at = if r < 3 { c } else { COLS - 1 - c };
-            for t in 0..40 {
-                let (_, _, color) = tile(t as f32 * 0.1, Some(0.4), None, INK, c, r);
-                assert!(at < 12 || color == INK || color == REST, "{c} {r} {t}");
-                assert!(at >= 12 || color != INK, "{c} {r} {t}");
+        for still in [true, false] {
+            for (share, columns) in [(0.0, 0.0), (0.4, 12.0), (0.5, 15.0), (1.0, 30.0)] {
+                for t in 3..40 {
+                    let px = pixels(&block(t as f32 * 0.1, Some(share), None, 10, INK, still));
+                    // The rows in the middle, which the pulse does not move away.
+                    for (c, r) in (0..COLS).flat_map(|c| [(c, 2), (c, 3)]) {
+                        let full = [TONES[r as usize], TEXT].contains(&tile(&px, c, r));
+                        assert_eq!(full, from_start(c, r) < columns, "{share} {t} {c} {r}");
+                    }
+                    let ink = px.iter().any(|p| [p.r, p.g, p.b] == INK);
+                    assert!(!ink || (share < 1.0 && !still), "{share} {t}");
+                }
             }
-            let (size, _, color) = tile(1.0, None, Some(FILL), INK, c, r);
-            assert!(size == 1.0 && color != REST, "{c} {r}");
+        }
+    }
+
+    #[test]
+    fn nothing_lies_outside_the_opening_brackets() {
+        for (t, share) in (0..12).flat_map(|t| [(t, None), (t, Some(0.0)), (t, Some(0.5))]) {
+            let t = t as f32 * 0.02;
+            let px = pixels(&block(t, share, None, 10, INK, false));
+            let reach = (1.0 + ease(t / 0.25, 2.2) * 14.4) * 10.0 + 11.0;
+            for (i, p) in px.iter().enumerate() {
+                let from = ((i % 340) as f32 - 170.0).abs();
+                assert!(from < reach || p.r == BACKGROUND[0], "{t} {share:?}");
+            }
         }
     }
 
     #[test]
     fn loop_has_no_seam() {
-        for (c, r) in (0..COLS).flat_map(|c| (0..ROWS).map(move |r| (c, r))) {
-            assert_eq!(
-                tile(2.41, None, None, INK, c, r).2,
-                tile(4.81, None, None, INK, c, r).2
-            );
+        for t in [2.41, 3.1, 3.7, 4.3] {
+            let at = |t| pixels(&block(t, None, None, 10, INK, false));
+            assert!(at(t) == at(t + 4.0 * WAVE), "{t}");
+        }
+    }
+
+    #[test]
+    fn block_fills_up_and_then_leaves() {
+        for share in [None, Some(0.3), Some(1.0)] {
+            let px = pixels(&block(3.0, share, Some(FILL + 0.05), 10, INK, false));
+            assert!(places().all(|(c, r)| tile(&px, c, r) == TONES[r as usize]));
+        }
+        for band in [(340, 124), (2000, 124), (379, 90)] {
+            let at = |p| pixels(&leave(p, band, 8, 10, INK));
+            assert!(at(0.0).iter().all(|p| p.a == 255), "{band:?}");
+            assert!(at(0.5).iter().any(|p| p.a == 0), "{band:?}");
+            assert!(at(1.0).iter().all(|p| p.a == 0), "{band:?}");
         }
     }
 

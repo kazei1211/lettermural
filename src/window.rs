@@ -90,11 +90,14 @@ struct Wait {
     done: Option<Instant>,
     /// Runs after the true share, so that the block grows evenly.
     share: Option<f32>,
+    /// Goes at once instead of opening.
+    still: bool,
 }
 
 impl Wait {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, still: bool) -> Self {
         Self {
+            still,
             since: now,
             shown: None,
             done: None,
@@ -112,19 +115,31 @@ impl Wait {
                     self.shown = Some(now);
                 }
                 self.share = to.map(|to| match self.share {
-                    Some(at) if at < to => at + (to - at) * 0.3,
+                    // Done: catch up quickly, nothing may look open at 100 %.
+                    Some(at) if to >= 1.0 && at < 0.9 => at + (to - at) * 0.6,
+                    _ if to >= 1.0 => to,
+                    // The last bit in one step, so that it arrives.
+                    Some(at) if to - at > 0.01 => at + (to - at) * 0.3,
                     _ => to,
                 });
                 true
             }
             None => {
-                let Some(shown) = self.shown else {
+                if self.shown.is_none() {
                     return false;
-                };
-                let done = *self.done.get_or_insert(now);
-                now - done < Duration::from_secs_f32(tiles::FILL + 0.05) || now - shown < LEAST
+                }
+                self.done.get_or_insert(now);
+                let most = if self.still { 0.0 } else { 1.0 };
+                self.leaving(now).is_none_or(|p| p < most)
             }
         }
+    }
+
+    /// How far the full block has opened, from 0 to 1. None before that.
+    fn leaving(&self, now: Instant) -> Option<f32> {
+        let full = self.done? + Duration::from_secs_f32(tiles::FILL + 0.05);
+        let from = full.max(self.shown? + LEAST);
+        (now >= from).then(|| (now - from).as_secs_f32() / tiles::LEAVE)
     }
 }
 
@@ -519,17 +534,17 @@ impl App {
         ui.set_status(status.into());
         self.wake();
 
-        if let Some(source) = source {
-            let scale = ui.window().scale_factor();
-            let space = [ui.get_space_w(), ui.get_space_h()].map(|v| (v * scale) as usize);
-            if space[0] > 0 && space[1] > 0 {
-                let (size, small, below) =
-                    preview::arrange(self.screen(), (space[0], space[1]), scale);
-                ui.set_picture_w(size.0 as f32 / scale);
-                ui.set_picture_h(size.1 as f32 / scale);
-                ui.set_original_w(small.0 as f32 / scale);
-                ui.set_original_h(small.1 as f32 / scale);
-                ui.set_original_below(below);
+        // Also without a file, as the block for waiting lies where the preview will be.
+        let scale = ui.window().scale_factor();
+        let space = [ui.get_space_w(), ui.get_space_h()].map(|v| (v * scale) as usize);
+        if space[0] > 0 && space[1] > 0 {
+            let (size, small, below) = preview::arrange(self.screen(), (space[0], space[1]), scale);
+            ui.set_picture_w(size.0 as f32 / scale);
+            ui.set_picture_h(size.1 as f32 / scale);
+            ui.set_original_w(small.0 as f32 / scale);
+            ui.set_original_h(small.1 as f32 / scale);
+            ui.set_original_below(below);
+            if let Some(source) = source {
                 let _ = self.jobs.send(Job {
                     source,
                     wall: self.wall().clone(),
@@ -578,7 +593,7 @@ impl App {
         let now = Instant::now();
         let waiting = self.waiting();
         if waiting.is_some() && self.motion.wait.is_none() {
-            self.motion.wait = Some(Wait::new(now));
+            self.motion.wait = Some(Wait::new(now, self.motion.still));
         }
         let share = waiting.as_ref().map(|w| w.1);
         if self
@@ -607,28 +622,26 @@ impl App {
             return ui.set_waiting(false);
         };
         let scale = ui.window().scale_factor();
-        let high = if ui.get_loaded() {
-            ui.get_picture_h()
-        } else {
-            ui.get_space_h()
-        };
         let most = (ui.get_space_w() * 0.9 / tiles::BLOCK.0 as f32)
-            .min(high * 0.55 / tiles::BLOCK.1 as f32)
+            .min(ui.get_picture_h() * 0.55 / tiles::BLOCK.1 as f32)
             .clamp(2.0, 36.0);
         let size = (most * scale) as i32;
         let seconds = |from: Instant| (now - from).as_secs_f32();
         let done = wait.done.map(seconds);
         let still = self.motion.still;
-        // At the end the still block is simply full.
-        let share = if still && done.is_some() {
-            Some(1.0)
-        } else {
-            wait.share
-        };
         let ink = THEMES[self.s.theme].1;
-        ui.set_block(tiles::block(seconds(shown), share, done, size, ink, still));
+        let high = (tiles::BLOCK.1 * size) as f32 / scale;
+        let leaving = wait.leaving(now).filter(|_| !still);
+        ui.set_block(if let Some(p) = leaving {
+            // The space above the block and for the words, see window.slint.
+            let band = [ui.get_space_w(), high + 44.0].map(|v| (v * scale) as i32);
+            tiles::leave(p, (band[0], band[1]), (8.0 * scale) as i32, size, ink)
+        } else {
+            tiles::block(seconds(shown), wait.share, done, size, ink, still)
+        });
+        ui.set_leaving(leaving.is_some());
         ui.set_block_w((tiles::BLOCK.0 * size) as f32 / scale);
-        ui.set_block_h((tiles::BLOCK.1 * size) as f32 / scale);
+        ui.set_block_h(high);
         ui.set_waiting(true);
     }
 
@@ -1388,17 +1401,24 @@ mod tests {
     fn short_waits_show_nothing_and_long_ones_do_not_flicker() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut quick = Wait::new(start);
+        let mut quick = Wait::new(start, false);
         assert!(quick.step(at(290), Some(None)) && quick.shown.is_none());
         assert!(!quick.step(at(299), None));
-        let mut slow = Wait::new(start);
+        let mut slow = Wait::new(start, false);
         assert!(slow.step(at(310), Some(Some(0.5))) && slow.shown.is_some());
         assert_eq!(slow.share, Some(0.5));
         // Follows, but never says more than is true.
         assert!(slow.step(at(320), Some(Some(0.8))));
         assert!(slow.share.is_some_and(|s| s > 0.5 && s < 0.8));
-        assert!(slow.step(at(330), None) && slow.step(at(700), None));
-        assert!(!slow.step(at(711), None));
+        for ms in 0..30 {
+            slow.step(at(330 + ms), Some(Some(1.0)));
+        }
+        assert_eq!(slow.share, Some(1.0));
+        assert!(slow.step(at(360), None) && slow.leaving(at(700)).is_none());
+        assert!(slow.leaving(at(720)).is_some() && slow.step(at(1000), None));
+        assert!(!slow.step(at(1011), None));
+        slow.still = true;
+        assert!(slow.step(at(700), None) && !slow.step(at(711), None));
     }
 
     #[test]

@@ -39,6 +39,8 @@ export component Main inherits Window {
     in property <image> curtain;
     // The block of tiles while something takes time; percent -1: not known.
     in property <bool> waiting;
+    // The block opens and shows what is below it.
+    in property <bool> leaving;
     in property <string> wait-text;
     in property <int> wait-percent;
     in property <image> block;
@@ -169,6 +171,12 @@ export component Main inherits Window {
                         changed width => { root.resized(); }
                         changed height => { root.resized(); }
                         if !root.loaded || root.dropping: Rectangle {
+                            // While a file is read, where the preview will be.
+                            property <bool> ahead: root.loading && !root.dropping;
+                            x: self.ahead ? stage.at-x : 0px;
+                            y: self.ahead ? stage.at-y : 0px;
+                            width: self.ahead ? root.picture-w : parent.width;
+                            height: self.ahead ? root.picture-h : parent.height;
                             border-width: root.dropping ? 2px : 1px;
                             border-color: root.dropping ? Ink.text : Ink.divider;
                             background: Ink.bg;
@@ -269,17 +277,22 @@ export component Main inherits Window {
                         }
                         // Lies on the preview, because that is what has to wait.
                         if root.waiting && !root.dropping: Rectangle {
-                            y: root.loaded ? max(0px, stage.at-y + (root.picture-h - self.height) / 2) : (parent.height - self.height) / 2;
+                            y: max(0px, stage.at-y + (root.picture-h - self.height) / 2);
                             height: root.block-h + 44px;
-                            background: Ink.bg;
+                            background: root.leaving ? transparent : Ink.bg;
                             accessible-role: progress-indicator;
                             accessible-label: root.wait-text;
                             accessible-value: root.wait-percent < 0 ? "" : root.wait-percent;
                             accessible-value-maximum: 100;
                             // The brackets stand 0.6 of the 34 tiles inside the picture.
                             property <length> side: (parent.width - root.block-w) / 2 + root.block-w * 0.6 / 34;
-                            Image { y: 8px; width: root.block-w; height: root.block-h; source: root.block; }
-                            Words {
+                            Image {
+                                y: root.leaving ? 0px : 8px;
+                                width: root.leaving ? parent.width : root.block-w;
+                                height: root.leaving ? parent.height : root.block-h;
+                                source: root.block;
+                            }
+                            if !root.leaving: Words {
                                 x: parent.side;
                                 y: root.block-h + 12px;
                                 width: parent.width - 2 * parent.side - 56px;
@@ -290,7 +303,7 @@ export component Main inherits Window {
                                 accessible-role: none;
                                 accessible-label: "";
                             }
-                            if root.wait-percent >= 0: Words {
+                            if root.wait-percent >= 0 && !root.leaving: Words {
                                 x: parent.width - parent.side - self.width;
                                 y: root.block-h + 12px;
                                 height: 20px;

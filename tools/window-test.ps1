@@ -123,7 +123,7 @@ try {
     if ($Video) {
         New-Home 'video' "screen`npath $Video"
         $o = Open-Window
-        $seen = Wait-Text $o 'ProgressBar|Reading the file'; $number = Get-Percent $o; Shoot $o 'reading'
+        $seen = Wait-Text $o 'ProgressBar|Reading the file'; $number = Get-Percent $o; $e = Get-Progress $o; $place = $(if ($e) { $e.Current.BoundingRectangle.ToString() }); Shoot $o 'reading'
         Check 'shows that it reads, without a number' ($seen -and $number -le 0)
         Check 'reads a video' (Wait-Text $o '*Start of the 60 seconds*' 15000)
         Start-Sleep -Milliseconds 700; Check 'reading ends' (-not (Get-Progress $o))
@@ -131,6 +131,7 @@ try {
         while (($number = Get-Percent $o) -lt 2 -and $t.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 50 }
         $busy = $number -ge 2; Shoot $o 'busy'
         Check 'shows how much is converted' ($busy -and (Get-Progress $o).Current.Name -like 'Converting*') "$number %"
+        $now = (Get-Progress $o).Current.BoundingRectangle.ToString(); Check 'the block stays in its place' ($place -eq $now) "$place, then $now"
         $o.Process.Refresh(); $a = $o.Process.TotalProcessorTime.TotalMilliseconds; Start-Sleep 2; $o.Process.Refresh()
         $use = ($o.Process.TotalProcessorTime.TotalMilliseconds - $a) / 2000 * 100
         Check 'the moving block costs little' ($use -lt 25) "$([math]::Round($use, 1)) % of one core"
