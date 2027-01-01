@@ -17,7 +17,9 @@ pub(super) struct News {
 pub(super) struct Work {
     pub(super) ended: AtomicBool,
     pub(super) child: Mutex<Option<Child>>,
-    /// Share done and what is being done.
+    /// Left behind by a process that had to end.
+    pub(super) part: Option<PathBuf>,
+    /// Share done, below 0 if that is not known, and what is being done.
     pub(super) state: Mutex<(f32, String)>,
 }
 
@@ -26,6 +28,10 @@ impl Work {
         self.ended.store(true, Relaxed);
         if let Some(child) = self.child.lock().ok().as_mut().and_then(|c| c.as_mut()) {
             let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(part) = &self.part {
+            let _ = std::fs::remove_file(part);
         }
     }
 }
@@ -37,7 +43,7 @@ impl App {
         if self.apply.is_some() || (self.wall().on && self.source().is_none()) {
             return;
         }
-        self.trouble = None;
+        (self.trouble, self.saved) = (None, None);
         // Unplugged screens come after these.
         let walls = &self.s.walls[..self.screens.len()];
         if walls.iter().all(|w| !w.on) {
@@ -132,6 +138,73 @@ impl App {
                     app.trouble = Some(e);
                 }
                 settings::clean(&app.s);
+                app.show();
+            });
+        });
+        self.show();
+    }
+
+    /// Saves what the preview shows now as a PNG in the size of the screen. The
+    /// desktop stays as it is.
+    pub(super) fn save(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.apply.is_some() || !self.wall().on || self.source().is_none() {
+            return;
+        }
+        let wall = self.wall();
+        let mut args = vec!["convert".to_string(), wall.path.to_string_lossy().into()];
+        let mut options = wall.options(self.screen());
+        if self.section().1 > 0.0 {
+            // The window counts in f32, which may lie just before the picture.
+            let at = f64::from(ui.get_at()) + 0.001;
+            options.extend(["--at".into(), at.to_string()]);
+        }
+        let name = wall.path.file_stem().unwrap_or_default().to_string_lossy();
+        let (name, from) = (format!("{name} Lettermural.png"), self.origin(self.now));
+        choose_file(Some(name), move |app, to| {
+            if app.apply.is_some() {
+                return;
+            }
+            args.push(to.to_string_lossy().into());
+            args.extend(options);
+            app.save_to(&to, args, from);
+        });
+    }
+
+    fn save_to(&mut self, to: &Path, args: Vec<String>, from: String) {
+        self.trouble = None;
+        if !to
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        {
+            self.trouble = Some("Choose a name that ends in .png.".into());
+            return self.show();
+        }
+        let work = Arc::new(Work {
+            part: Some(format!("{}.part", to.display()).into()),
+            state: Mutex::new((-1.0, "Saving the picture".into())),
+            ..Default::default()
+        });
+        self.apply = Some(work.clone());
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        let name = name.into_owned();
+        std::thread::spawn(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = ask(&work, &args, |_| {});
+            later(move |app| {
+                app.apply = None;
+                if result.is_err() {
+                    app.motion.wait = None;
+                }
+                match result {
+                    Ok(()) => app.saved = Some((from, name)),
+                    Err(_) if work.ended.load(Relaxed) => {}
+                    Err(e) => {
+                        // Ended by a crash: what it left goes too.
+                        work.cancel();
+                        app.trouble = Some(e);
+                    }
+                }
                 app.show();
             });
         });

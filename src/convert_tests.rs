@@ -1,11 +1,8 @@
 //! Tests with pictures and videos made on the spot.
 
 use super::*;
-use windows::Win32::Foundation::GENERIC_WRITE;
-use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{GUID, HSTRING};
+use windows::core::GUID;
 
 struct Temp(PathBuf);
 
@@ -275,6 +272,78 @@ fn whole_way_from_file_to_file() {
     let huge = "--size s --screen 16384 16384 --seconds 0.1";
     assert!(safely(&order_for(&from.0, &to.0, huge)).is_err());
     assert_eq!(std::fs::read(&to.0).unwrap(), old);
+    assert!(!PathBuf::from(format!("{}.part", to.0.display())).exists());
+}
+
+/// Width, height and the pixels as blue, green, red, 255.
+fn pixels(path: &Path) -> (usize, usize, Vec<u8>) {
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+        let stream = factory.CreateStream().unwrap();
+        let read = windows::Win32::Foundation::GENERIC_READ.0;
+        stream
+            .InitializeFromFilename(&HSTRING::from(path), read)
+            .unwrap();
+        let decoder = factory
+            .CreateDecoder(&GUID_ContainerFormatPng, std::ptr::null())
+            .unwrap();
+        decoder
+            .Initialize(&stream, WICDecodeMetadataCacheOnDemand)
+            .unwrap();
+        let frame = decoder.GetFrame(0).unwrap();
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).unwrap();
+        let all = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).unwrap();
+        let mut bytes = vec![0; (w * h * 4) as usize];
+        all.CopyPixels(std::ptr::null(), w * 4, &mut bytes).unwrap();
+        (w as usize, h as usize, bytes)
+    }
+}
+
+#[test]
+fn png_is_the_wallpaper_as_large_as_the_screen() {
+    let (from, film) = (Temp::new("save.jpg"), Temp::new("save.mp4"));
+    let (to, wall) = (Temp::new("save.png"), Temp::new("save.lpw"));
+    picture(&from.0, &GUID_ContainerFormatJpeg);
+    // Neither side is a whole number of characters.
+    let more = "--original --screen 301 250";
+    safely(&order_for(&from.0, &wall.0, more)).unwrap();
+    safely(&order_for(&from.0, &to.0, more)).unwrap();
+    let (w, h, got) = pixels(&to.0);
+    assert_eq!((w, h), (301, 250));
+    let mut reader = Reader::open(&wall.0).unwrap();
+    let (info, palette) = (reader.info, reader.palette);
+    let ink = info.set.ink(info.cell).unwrap();
+    let drawing = Drawing {
+        cell: info.cell,
+        cols: info.cols,
+        set: info.set,
+        ink: &ink,
+        cells: reader.next().unwrap(),
+        palette: &palette,
+    };
+    let mut line = Vec::new();
+    for (y, row) in got.chunks(w * 4).enumerate() {
+        drawing.line(y, &mut line);
+        assert!(row == &line[..w * 4], "line {y}");
+    }
+
+    // Of a video the chosen moment; beyond the end the last one.
+    video(&film.0);
+    let shot = |at: &str| {
+        safely(&order_for(&film.0, &to.0, &format!("--set blocks {at}"))).unwrap();
+        pixels(&to.0).2
+    };
+    let first = shot("");
+    assert!(first == shot("--at 0") && first != shot("--at 1.5"));
+    assert!(shot("--at 99") == shot("--at 2.95"));
+
+    // A fault leaves the old picture, and the original is never written over.
+    let old = std::fs::read(&to.0).unwrap();
+    assert!(safely(&order_for(&wall.0, &to.0, "")).is_err());
+    assert!(safely(&order_for(&to.0, &to.0, "")).is_err());
+    assert!(std::fs::read(&to.0).unwrap() == old);
     assert!(!PathBuf::from(format!("{}.part", to.0.display())).exists());
 }
 

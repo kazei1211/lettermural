@@ -35,6 +35,8 @@ For Windows 10 22H2 and 11, 64-bit, from the [latest release](https://github.com
 2. Adjust it in the live preview. Drag to choose the visible part, the wheel zooms.
 3. Press Apply. The desktop does not change before that, and afterwards you can close the window.
 
+"Save as PNG…" saves what the preview shows as a picture in the size of your screen, without the dimming. Of a video it is the moment you see.
+
 - **Videos:** the timeline below the preview chooses the section that becomes the wallpaper.
 - **More screens:** "All" shows them as they lie on the desktop. Without the check "Use on screen 2" that screen shows what is behind, usually the wallpaper of Windows. Screens are told apart by their place: after unplugging one, look whether the right one is switched off.
 - **Settings:** light and dark colors, themes, start with Windows, opening and animations. "Back to home" or Esc leads back.
@@ -69,6 +71,7 @@ Found a hole? Please report it privately: "Security" on GitHub, "Report a vulner
 | `start`, `quit` | plays what was applied last, ends the wallpaper |
 | `screens` | lists the sizes of the screens, the main screen first |
 | `convert FROM TO.lpw --screen 2560 1440` | converts a picture or video |
+| `convert FROM TO.png --screen 2560 1440` | saves one picture as large as the screen; of a video the one at `--at SECONDS` |
 | `play FILE.lpw...` | plays converted files: one per screen, the last one on all others |
 | `frame FILE.lpw NUMBER PICTURE.bmp` | saves one picture of a converted file |
 | `remove [--all]` | ends the wallpaper and the start with Windows; `--all` also deletes settings and converted wallpapers |

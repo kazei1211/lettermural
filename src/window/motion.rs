@@ -108,7 +108,7 @@ impl App {
     pub(super) fn waiting(&self) -> Option<(String, Option<f32>)> {
         if let Some(work) = &self.apply {
             let state = work.state.lock().map(|s| s.clone()).unwrap_or_default();
-            Some((state.1, Some(state.0)))
+            Some((state.1, Some(state.0).filter(|s| *s >= 0.0)))
         } else if self.waits() {
             Some(("Reading the file".into(), None))
         } else {
