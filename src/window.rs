@@ -13,7 +13,7 @@ use crate::settings::{
 use crate::shrink::Crop;
 use crate::tiles::{self, Opening, Place};
 use crate::update::{self, Version};
-use crate::{autostart, desktop, play};
+use crate::{autostart, desktop, lock, play};
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{Key as Pressed, NamedKey};
 use slint::winit_030::winit::window::Theme;
@@ -135,11 +135,13 @@ struct App {
     front: bool,
     apply: Option<Arc<Work>>,
     trouble: Option<String>,
-    /// The last PNG: what was saved, and its name.
+    /// The last PNG or lock screen picture: of what, and what to say about it.
     saved: Option<(String, String)>,
     news: News,
     zones: Rc<VecModel<Frame>>,
     autostart: bool,
+    /// There is an old lock screen picture to put back.
+    lock_kept: bool,
     motion: Motion,
 }
 
@@ -723,6 +725,7 @@ impl App {
 
         ui.set_busy(self.apply.is_some());
         ui.set_can_undo(!self.past.is_empty());
+        ui.set_lock_kept(self.lock_kept);
         ui.set_trouble(self.trouble.is_some() && self.apply.is_none());
         let status = if self.apply.is_some() {
             String::new()
@@ -742,12 +745,12 @@ impl App {
             && wall.zones(self.screen()).is_empty()
         {
             "No zone lies in the visible part, so nothing is colored.".into()
-        } else if let Some((_, name)) = self
+        } else if let Some((_, text)) = self
             .saved
             .as_ref()
             .filter(|(from, _)| *from == self.origin(self.now))
         {
-            format!("Saved as {name}.")
+            text.clone()
         } else if self.is_shown() {
             "This is on your desktop.".into()
         } else {
@@ -1219,6 +1222,7 @@ pub fn run(before: Option<u32>) -> Result<()> {
         news: News::default(),
         zones,
         autostart: autostart::is_on(),
+        lock_kept: lock::kept(),
         motion: Motion {
             timer: slint::Timer::default(),
             still,
@@ -1332,6 +1336,8 @@ fn connect(ui: &Main) {
     });
     ui.on_open(|| choose_file(None, App::open));
     ui.on_save(|| with(App::save));
+    ui.on_lock(|| with(App::lock));
+    ui.on_unlock(|| with(App::unlock));
     ui.on_resized(|| with(App::show));
     ui.on_go_screen(|i| {
         with(|a| {

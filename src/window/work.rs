@@ -147,20 +147,12 @@ impl App {
     /// Saves what the preview shows now as a PNG in the size of the screen. The
     /// desktop stays as it is.
     pub(super) fn save(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if self.apply.is_some() || !self.wall().on || self.source().is_none() {
+        let Some((mut args, options)) = self.still() else {
             return;
-        }
-        let wall = self.wall();
-        let mut args = vec!["convert".to_string(), wall.path.to_string_lossy().into()];
-        let mut options = wall.options(self.screen());
-        if self.section().1 > 0.0 {
-            // The window counts in f32, which may lie just before the picture.
-            let at = f64::from(ui.get_at()) + 0.001;
-            options.extend(["--at".into(), at.to_string()]);
-        }
-        let name = wall.path.file_stem().unwrap_or_default().to_string_lossy();
-        let (name, from) = (format!("{name} Lettermural.png"), self.origin(self.now));
+        };
+        let name = self.wall().path.file_stem().unwrap_or_default();
+        let name = format!("{} Lettermural.png", name.to_string_lossy());
+        let from = self.origin(self.now);
         choose_file(Some(name), move |app, to| {
             if app.apply.is_some() {
                 return;
@@ -169,6 +161,70 @@ impl App {
             args.extend(options);
             app.save_to(&to, args, from);
         });
+    }
+
+    /// The order for a PNG of what the preview shows now: what comes before its
+    /// name, and what comes after it.
+    fn still(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let ui = self.ui.upgrade()?;
+        if self.apply.is_some() || !self.wall().on || self.source().is_none() {
+            return None;
+        }
+        let wall = self.wall();
+        let args = vec!["convert".to_string(), wall.path.to_string_lossy().into()];
+        let mut options = wall.options(self.screen());
+        if self.section().1 > 0.0 {
+            // The window counts in f32, which may lie just before the picture.
+            let at = f64::from(ui.get_at()) + 0.001;
+            options.extend(["--at".into(), at.to_string()]);
+        }
+        Some((args, options))
+    }
+
+    /// Puts what the preview shows now on the lock screen of Windows.
+    pub(super) fn lock(&mut self) {
+        let Some((mut args, options)) = self.still() else {
+            return;
+        };
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        // A new name each time, as Windows may take the same name for the same picture.
+        let to = settings::home().join(format!("lock-{stamp}.png"));
+        if let Err(e) = std::fs::create_dir_all(settings::home()) {
+            self.trouble = Some(format!("The settings folder cannot be created: {e}"));
+            return self.show();
+        }
+        let file = to.to_string_lossy().into_owned();
+        args.push(file.clone());
+        args.extend(options);
+        let orders = vec![args, vec!["lock".into(), file]];
+        let text = "This is on your lock screen.".into();
+        self.make(
+            &to,
+            orders,
+            "Setting the lock screen",
+            text,
+            self.origin(self.now),
+        );
+    }
+
+    /// Puts the lock screen picture back that was there before.
+    pub(super) fn unlock(&mut self) {
+        if self.apply.is_some() {
+            return;
+        }
+        let orders = vec![vec!["lock".into(), "--back".into()]];
+        let text = "The lock screen has its old picture again.".into();
+        let none = settings::home().join("lock-none.png");
+        self.make(
+            &none,
+            orders,
+            "Putting the old picture back",
+            text,
+            self.origin(self.now),
+        );
     }
 
     fn save_to(&mut self, to: &Path, args: Vec<String>, from: String) {
@@ -180,24 +236,44 @@ impl App {
             self.trouble = Some("Choose a name that ends in .png.".into());
             return self.show();
         }
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        let text = format!("Saved as {name}.");
+        self.make(to, vec![args], "Saving the picture", text, from);
+    }
+
+    /// Carries out orders for a PNG one after the other, then says `text`.
+    fn make(
+        &mut self,
+        to: &Path,
+        orders: Vec<Vec<String>>,
+        doing: &str,
+        text: String,
+        from: String,
+    ) {
+        (self.trouble, self.tool) = (None, 0);
         let work = Arc::new(Work {
             part: Some(format!("{}.part", to.display()).into()),
-            state: Mutex::new((-1.0, "Saving the picture".into())),
+            state: Mutex::new((-1.0, doing.into())),
             ..Default::default()
         });
         self.apply = Some(work.clone());
-        let name = to.file_name().unwrap_or_default().to_string_lossy();
-        let name = name.into_owned();
         std::thread::spawn(move || {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = ask(&work, &args, |_| {});
+            let result = orders.iter().try_for_each(|order| {
+                // Cancelled in between: the next one is not started.
+                if work.ended.load(Relaxed) {
+                    return Err(String::new());
+                }
+                let args: Vec<&str> = order.iter().map(String::as_str).collect();
+                ask(&work, &args, |_| {})
+            });
             later(move |app| {
                 app.apply = None;
+                app.lock_kept = lock::kept();
                 if result.is_err() {
                     app.motion.wait = None;
                 }
                 match result {
-                    Ok(()) => app.saved = Some((from, name)),
+                    Ok(()) => app.saved = Some((from, text)),
                     Err(_) if work.ended.load(Relaxed) => {}
                     Err(e) => {
                         // Ended by a crash: what it left goes too.

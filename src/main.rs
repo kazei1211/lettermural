@@ -8,6 +8,7 @@ mod convert;
 mod desktop;
 mod glyphs;
 mod letters;
+mod lock;
 mod media;
 mod mosaic;
 mod pack;
@@ -58,6 +59,7 @@ fn main() {
         Some("start") => play::start(),
         Some("quit") => play::quit(),
         Some("remove") => play::remove(args.next().as_deref() == Some("--all")),
+        Some("lock") => lock::run(args),
         Some("look") => convert::look(args),
         Some("film") => convert::film(args),
         Some("strip") => convert::strip(args),
@@ -67,10 +69,11 @@ fn main() {
         Some("screens") => desktop::print_screens(),
         _ => {
             eprintln!(
-                "lettermural\n{}\n{}\nlettermural start | screens | quit | remove [--all]\n{}",
+                "lettermural\n{}\n{}\nlettermural start | screens | quit | remove [--all]\n{}\n{}",
                 play::USAGE,
                 convert::USAGE,
-                scene::USAGE
+                scene::USAGE,
+                lock::USAGE
             );
             std::process::exit(2);
         }

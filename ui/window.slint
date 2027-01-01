@@ -70,6 +70,9 @@ export component Main inherits Window {
     in property <length> block-h;
     callback open();
     callback save();
+    callback lock();
+    callback unlock();
+    in property <bool> lock-kept;
     callback resized();
     out property <length> space-w: stage.width;
     out property <length> space-h: stage.height;
@@ -607,6 +610,17 @@ export component Main inherits Window {
                         if root.loaded && root.video: VerticalLayout {
                             Label { text: "Pictures per second"; more: "30 is smoother, but costs more while it plays, and converting takes about twice as long. A video that has fewer pictures itself does not get smoother."; }
                             Choice { name: "Pictures per second"; texts: ["10, saves power", "15", "30, smoother"]; current: root.speed; chosen(i) => { root.set-speed(i); } }
+                        }
+                        if root.loaded: VerticalLayout {
+                            spacing: 8px;
+                            Label { text: "Lock screen"; }
+                            Words { text: "Sets what the preview shows, as a still picture. If Windows Spotlight is on there, it ends; only Windows' settings bring it back."; color: Ink.muted; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Key-button { text: "Set as lock screen"; enabled: root.used && !root.loading && !root.busy; clicked => { root.lock(); } }
+                                if root.lock-kept: Key-button { text: "Put back"; name: "Put the old lock screen picture back"; enabled: !root.busy; clicked => { root.unlock(); } }
+                            }
                         }
                     }
                 }
