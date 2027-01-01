@@ -4,7 +4,7 @@
 use crate::glyphs::Set;
 use crate::letters::{Colors, Look, Painter, Zone};
 use crate::media::{self, Kind, Result, SECOND, Step, Video, Want};
-use crate::pack::{self, Info, Reader, Writer};
+use crate::pack::{self, Cell, Info, Palette, Reader, Writer};
 use crate::preview::{self, Drawing};
 use crate::settings::{
     BACKGROUND, CELLS, MAX_ZONES, MOST_SECTION, MOST_ZOOM, SECTION, TEXT, color,
@@ -13,17 +13,22 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFStartup};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::*;
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 pub const USAGE: &str =
     "lettermural convert FROM TO --screen W H [--size s|m|l] [--set ascii|blocks|dots]
     [--mono | --original | --accent PICK,TOLERANCE,ACCENT[,LEFT,TOP,WIDTH,HEIGHT]]...
     [--contrast N] [--focus X Y] [--zoom N] [--text COLOR] [--background COLOR]
-    [--start SECONDS] [--seconds N] [--fps N]
+    [--start SECONDS] [--seconds N] [--fps N] [--at SECONDS]
+  TO.png saves one picture as large as the screen, of a video the one at --at.
   Colors as RRGGBB, shares and tolerance from 0 to 1. Up to 8 --accent, the first one wins.";
 
 /// Longest side of the pictures of a film: twice the columns of the smallest
@@ -46,6 +51,8 @@ struct Order {
     start: f64,
     seconds: f64,
     fps: u8,
+    /// For a PNG: the moment of the video, otherwise the start.
+    at: Option<f64>,
 }
 
 fn zone(text: &str) -> Option<Zone> {
@@ -82,6 +89,7 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
         start: 0.0,
         seconds: SECTION,
         fps: 15,
+        at: None,
     };
     while let Some(arg) = args.next() {
         let mut number = |low: f64, high: f64| {
@@ -103,6 +111,7 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             "--seconds" => o.seconds = number(0.1, MOST_SECTION)?,
             "--zoom" => o.zoom = number(1.0, MOST_ZOOM)?,
             "--fps" => o.fps = number(1.0, 60.0)? as u8,
+            "--at" => o.at = Some(number(0.0, 1e6)?),
             "--mono" => o.look.colors = Colors::Mono,
             "--original" => o.look.colors = Colors::Original,
             "--accent" => {
@@ -189,6 +198,51 @@ pub fn prepare() -> windows::core::Result<()> {
     }
 }
 
+fn is_png(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+}
+
+/// The characters as pixels, without the part of the grid that sticks out of the screen.
+fn save_png(o: &Order, cols: usize, palette: &Palette, cells: &[Cell], to: &Path) -> Result<u32> {
+    let (width, height) = o.screen;
+    let ink = o.look.set.ink(o.cell)?;
+    let drawing = Drawing {
+        cell: o.cell,
+        cols,
+        set: o.look.set,
+        ink: &ink,
+        cells,
+        palette,
+    };
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(to), GENERIC_WRITE.0)?;
+        let encoder =
+            factory.CreateEncoder(&GUID_ContainerFormatPng, &GUID_VendorMicrosoftBuiltIn)?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let (mut frame, mut options) = (None, None);
+        encoder.CreateNewFrame(&mut frame, &mut options)?;
+        let frame = frame.ok_or("no frame")?;
+        frame.Initialize(None)?;
+        frame.SetSize(width as u32, height as u32)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format)?;
+        let (mut line, mut row) = (Vec::new(), Vec::new());
+        for y in 0..height {
+            drawing.line(y, &mut line);
+            row.clear();
+            row.extend(line.chunks(4).take(width).flat_map(|p| &p[..3]));
+            frame.WritePixels(1, row.len() as u32, &row)?;
+        }
+        frame.Commit()?;
+        encoder.Commit()?;
+    }
+    Ok(1)
+}
+
 fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
     let (cols, rows) = (o.screen.0.div_ceil(o.cell.0), o.screen.1.div_ceil(o.cell.1));
     let shape = (cols * o.cell.0) as f64 / (rows * o.cell.1) as f64;
@@ -212,6 +266,9 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
     if kind != Kind::Mp4 {
         let samples = media::picture(&o.from, kind, &|_| want)?;
         let mut painter = painter(std::slice::from_ref(&samples))?;
+        if is_png(&o.to) {
+            return save_png(o, cols, &painter.palette(), painter.paint(&samples), to);
+        }
         let mut writer = Writer::new(to, info, painter.palette())?;
         writer.add(painter.paint(&samples))?;
         return Ok(writer.finish()?);
@@ -234,6 +291,15 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
     }
     let mut painter = painter(&survey)?;
     drop(survey);
+    if is_png(&o.to) {
+        let at = o.at.map_or(start, |at| (at * SECOND as f64) as i64);
+        // The end itself shows nothing.
+        let at = at.min((video.length - SECOND / 10).max(0));
+        video.seek(at)?;
+        video.step(at)?;
+        let samples = video.samples(&want)?;
+        return save_png(o, cols, &painter.palette(), painter.paint(&samples), to);
+    }
     let mut writer = Writer::new(to, info, painter.palette())?;
     video.seek(start)?;
     // Rounded: 2 seconds often are stored as 1.99999.
@@ -262,9 +328,22 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
 fn safely(o: &Order) -> Result<u32> {
     pack::fits(o.screen.0.div_ceil(o.cell.0), o.screen.1.div_ceil(o.cell.1))?;
     let kind = media::kind(&o.from)?;
+    let place = |p: &Path| std::fs::canonicalize(p).ok();
+    if place(&o.to).is_some_and(|to| place(&o.from) == Some(to)) {
+        return Err("This is the original file, choose another name.".into());
+    }
     let mut part = o.to.clone().into_os_string();
     part.push(".part");
     let part = PathBuf::from(part);
+    // The user chose the place of a PNG, so a fault there gets its own words.
+    let place_fault = |e: std::io::Error| -> Box<dyn std::error::Error> {
+        if is_png(&o.to) {
+            "The picture cannot be saved there. Close programs that show the old one, or choose another folder or name.".into()
+        } else {
+            e.into()
+        }
+    };
+    std::fs::File::create(&part).map_err(place_fault)?;
     let result = convert(o, kind, true, &part)
         // Without a usable card, or with a video it cannot decode.
         .or_else(|e| {
@@ -274,7 +353,11 @@ fn safely(o: &Order) -> Result<u32> {
                 Err(e)
             }
         })
-        .and_then(|frames| Ok(std::fs::rename(&part, &o.to).map(|()| frames)?));
+        .and_then(|frames| {
+            std::fs::rename(&part, &o.to)
+                .map(|()| frames)
+                .map_err(place_fault)
+        });
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
     }

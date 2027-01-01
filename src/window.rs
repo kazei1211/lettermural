@@ -38,10 +38,11 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, ShellExecuteW,
+    FOS_FORCEFILESYSTEM, FOS_STRICTFILETYPES, FileOpenDialog, FileSaveDialog, IFileDialog,
+    SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 #[allow(clippy::all)]
 mod ui {
@@ -134,6 +135,8 @@ struct App {
     front: bool,
     apply: Option<Arc<Work>>,
     trouble: Option<String>,
+    /// The last PNG: what was saved, and its name.
+    saved: Option<(String, String)>,
     news: News,
     zones: Rc<VecModel<Frame>>,
     autostart: bool,
@@ -739,6 +742,12 @@ impl App {
             && wall.zones(self.screen()).is_empty()
         {
             "No zone lies in the visible part, so nothing is colored.".into()
+        } else if let Some((_, name)) = self
+            .saved
+            .as_ref()
+            .filter(|(from, _)| *from == self.origin(self.now))
+        {
+            format!("Saved as {name}.")
         } else if self.is_shown() {
             "This is on your desktop.".into()
         } else {
@@ -1048,8 +1057,9 @@ fn browse() {
     unsafe { ShellExecuteW(None, w!("open"), HOME_PAGE, None, None, SW_SHOWNORMAL) };
 }
 
-/// Windows' own dialog, on its own thread so that the preview goes on.
-fn choose_file() {
+/// Windows' own dialog, on its own thread so that the preview goes on. With a
+/// name it asks where to save a PNG, otherwise for a file to open.
+fn choose_file(save: Option<String>, then: impl FnOnce(&mut App, PathBuf) + Send + 'static) {
     static OPEN: AtomicBool = AtomicBool::new(false);
     if OPEN.swap(true, Relaxed) {
         return;
@@ -1059,13 +1069,28 @@ fn choose_file() {
         let path = unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let path = (|| {
-                let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                let (class, kinds, endings, strict) = if save.is_some() {
+                    let strict = FOS_STRICTFILETYPES;
+                    (&FileSaveDialog, w!("PNG picture"), w!("*.png"), strict)
+                } else {
+                    let endings = w!("*.jpg;*.jpeg;*.png;*.mp4");
+                    (
+                        &FileOpenDialog,
+                        w!("Pictures and videos"),
+                        endings,
+                        FOS_FORCEFILESYSTEM,
+                    )
+                };
+                let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("Pictures and videos"),
-                    pszSpec: w!("*.jpg;*.jpeg;*.png;*.mp4"),
+                    pszName: kinds,
+                    pszSpec: endings,
                 }])?;
-                dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
+                dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | strict)?;
+                if let Some(name) = save {
+                    dialog.SetDefaultExtension(w!("png"))?;
+                    dialog.SetFileName(&HSTRING::from(name))?;
+                }
                 dialog.Show((owner != 0).then_some(HWND(owner as _)))?;
                 let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
                 let path = PathBuf::from(name.to_string().unwrap_or_default());
@@ -1078,7 +1103,7 @@ fn choose_file() {
         OPEN.store(false, Relaxed);
         // An error here means the user pressed Cancel.
         if let Ok(path) = path {
-            later(|app| app.open(path));
+            later(|app| then(app, path));
         }
     });
 }
@@ -1190,6 +1215,7 @@ pub fn run(before: Option<u32>) -> Result<()> {
         front: false,
         apply: None,
         trouble: None,
+        saved: None,
         news: News::default(),
         zones,
         autostart: autostart::is_on(),
@@ -1304,7 +1330,8 @@ fn connect(ui: &Main) {
         }
         EventResult::PreventDefault
     });
-    ui.on_open(choose_file);
+    ui.on_open(|| choose_file(None, App::open));
+    ui.on_save(|| with(App::save));
     ui.on_resized(|| with(App::show));
     ui.on_go_screen(|i| {
         with(|a| {

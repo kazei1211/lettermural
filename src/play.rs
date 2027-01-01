@@ -284,11 +284,13 @@ fn wait(timer: HANDLE, until: Option<Instant>) -> windows::core::Result<()> {
     }
 }
 
-/// The next frame time after `elapsed`. Counted from one common start, so two
-/// files of the same speed need only one wake-up.
-fn next_frame(elapsed: Duration, fps: u8) -> Duration {
+/// The next frame time after `elapsed` for file `i` of `files`. Counted from one
+/// common start, but each file has its own moment within a step: screens drawn at the
+/// same moment hold each other up on the graphics card, which costs about a third more.
+fn next_frame(elapsed: Duration, fps: u8, i: usize, files: usize) -> Duration {
     let step = Duration::from_secs(1) / u32::from(fps);
-    step * (elapsed.as_nanos() / step.as_nanos() + 1) as u32
+    let late = step * i as u32 / files as u32;
+    late + step * (elapsed.saturating_sub(late).as_nanos() / step.as_nanos() + 1) as u32
 }
 
 /// Why everything stands still, besides covered screens.
@@ -648,6 +650,7 @@ fn play(o: Order) -> Result<()> {
         }
         let mut lost = None;
         if !frozen && stop.is_none() && !all_covered {
+            let count = films.len();
             let films = films.iter_mut().enumerate();
             for (i, film) in films.filter_map(|(i, f)| Some((i, f.as_mut()?))) {
                 let seen = |(_, c): &(&mut (Pane, usize), &bool)| !**c;
@@ -664,7 +667,7 @@ fn play(o: Order) -> Result<()> {
                     continue;
                 }
                 if now >= film.due {
-                    film.due = start + next_frame(now - start, film.reader.info.fps);
+                    film.due = start + next_frame(now - start, film.reader.info.fps, i, count);
                     if let Err(e) = film.reader.next() {
                         let name = o.files[i].as_deref().unwrap_or("".as_ref()).display();
                         say(&format!("{name}: {e}"));
@@ -702,13 +705,18 @@ mod tests {
     #[test]
     fn frame_times() {
         let ms = Duration::from_millis;
-        assert_eq!(next_frame(ms(0), 10), ms(100));
-        assert_eq!(next_frame(ms(100), 10), ms(200));
+        assert_eq!(next_frame(ms(0), 10, 0, 1), ms(100));
+        assert_eq!(next_frame(ms(100), 10, 0, 1), ms(200));
         // After a long pause: the next one, not all that were missed.
-        assert_eq!(next_frame(ms(987_654), 10), ms(987_700));
+        assert_eq!(next_frame(ms(987_654), 10, 0, 1), ms(987_700));
         // A month in frames of the fastest file still fits.
         let month = Duration::from_secs(31 * 86400);
-        assert!(next_frame(month, 60) > month);
+        assert!(next_frame(month, 60, 0, 1) > month);
+        // Two screens take turns, each at its full speed.
+        assert_eq!(next_frame(ms(0), 10, 1, 2), ms(150));
+        assert_eq!(next_frame(ms(150), 10, 1, 2), ms(250));
+        assert_eq!(next_frame(ms(249), 10, 1, 2), ms(250));
+        assert_eq!(next_frame(ms(200), 10, 0, 2), ms(300));
     }
 
     #[test]

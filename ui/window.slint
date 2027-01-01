@@ -69,6 +69,7 @@ export component Main inherits Window {
     in property <length> block-w;
     in property <length> block-h;
     callback open();
+    callback save();
     callback resized();
     out property <length> space-w: stage.width;
     out property <length> space-h: stage.height;
@@ -604,7 +605,7 @@ export component Main inherits Window {
                             Slide { name: "Dimming"; high: 90; step: 5; value: root.dim; moved(v) => { root.set-dim(v); } }
                         }
                         if root.loaded && root.video: VerticalLayout {
-                            Label { text: "Pictures per second"; more: "30 is smoother, but costs about twice as much while it plays, and converting takes longer. A video that has fewer pictures itself does not get smoother."; }
+                            Label { text: "Pictures per second"; more: "30 is smoother, but costs more while it plays, and converting takes about twice as long. A video that has fewer pictures itself does not get smoother."; }
                             Choice { name: "Pictures per second"; texts: ["10, saves power", "15", "30, smoother"]; current: root.speed; chosen(i) => { root.set-speed(i); } }
                         }
                     }
@@ -682,6 +683,10 @@ export component Main inherits Window {
                     Key-button { text: "Choose file…"; clicked => { root.open(); } }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if root.loaded: VerticalLayout {
+                    alignment: center;
+                    Key-button { text: "Save as PNG…"; enabled: root.used && !root.loading && !root.busy; clicked => { root.save(); } }
+                }
                 if root.loaded: VerticalLayout {
                     alignment: center;
                     Key-button { text: "Reset"; enabled: root.can-reset; clicked => { root.reset(); } }
