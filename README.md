@@ -48,11 +48,11 @@ The wallpaper stands still where nobody sees it: on a covered screen, and everyw
 
 | While it plays | Measured | Limit |
 |---|---|---|
-| Graphics card | 0.22 % | 0.5 % |
-| Processor | 0.17 % | 0.5 % |
+| Graphics card | 0.12 %; up to 0.53 % at 30 pictures a second | 0.5 %; 1 % at 30 |
+| Processor | 0.19 %; up to 0.50 % at 30 | 0.5 %; 1 % at 30 |
 | Memory of its own | 3.4 MB | 5 MB |
 
-Highest values of short runs on one PC (Core i5-11400F, RTX 3070 Ti, two screens, 15 pictures a second); the [website](https://lettermural.phamnguyen.dev/#cost) says how they were measured. Converting stays under 10 % of the processor and 1 GB of memory.
+Short runs on one PC (Core i5-11400F, RTX 3070 Ti, two screens, 15 pictures a second unless it says 30), graphics card with every letter changing on an empty desktop and with Windows' share; it can be higher at times. The [website](https://lettermural.phamnguyen.dev/#cost) says how they were measured. Converting stays under 10 % of the processor and 1 GB of memory.
 
 ## Privacy and security
 
