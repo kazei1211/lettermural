@@ -1,6 +1,7 @@
 //! What the user chose, for each screen, and what is on the desktop now. Kept
 //! as a text file of lines "name value"; anything unreadable gets its default.
 
+use crate::colors::PRESETS;
 use crate::glyphs::Set;
 use crate::letters::{Rgb, Zone};
 use crate::shrink::{Crop, Turn, fill};
@@ -406,7 +407,7 @@ impl Settings {
                 match name {
                     "dim" => s.dim = within(0.0, 90.0)? as u32,
                     "shown-dim" => s.shown_dim = within(0.0, 90.0)? as u32,
-                    "theme" => s.config.theme = within(0.0, 4.0)? as usize,
+                    "theme" => s.config.theme = within(0.0, (PRESETS.len() - 1) as f64)? as usize,
                     "paper" => s.config.paper = within(0.0, 2.0)? as usize,
                     "opening" => s.config.opening = within(0.0, 2.0)? as usize,
                     "motion" => s.config.motion = within(0.0, 2.0)? as usize,
@@ -546,6 +547,15 @@ mod tests {
             shown_dim: 30,
         };
         assert_eq!(Settings::read(&s.write()), s);
+    }
+
+    #[test]
+    fn every_theme_survives_the_file() {
+        for theme in 0..PRESETS.len() {
+            let mut s = Settings::default();
+            s.config.theme = theme;
+            assert_eq!(Settings::read(&s.write()).config.theme, theme);
+        }
     }
 
     #[test]
