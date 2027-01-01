@@ -72,6 +72,8 @@ pub struct Wall {
     pub focus: (f64, f64),
     pub zoom: f64,
     pub spots: Vec<Spot>,
+    /// Seconds: the moment of a video that Windows shows as its own wallpaper.
+    pub frame: f64,
 }
 
 impl Default for Wall {
@@ -90,6 +92,7 @@ impl Default for Wall {
             focus: (0.5, 0.5),
             zoom: 1.0,
             spots: vec![Spot::default()],
+            frame: 0.0,
         }
     }
 }
@@ -268,10 +271,13 @@ pub struct Settings {
     pub config: Config,
     pub dim: u32,
     pub same: bool,
+    /// Windows gets a still picture of it as its own wallpaper.
+    pub behind: bool,
     pub walls: Vec<Wall>,
     /// On the desktop: one per screen, and its dimming.
     pub shown: Vec<Made>,
     pub shown_dim: u32,
+    pub shown_behind: bool,
 }
 
 impl Default for Settings {
@@ -280,9 +286,11 @@ impl Default for Settings {
             config: Config::default(),
             dim: 15,
             same: true,
+            behind: false,
             walls: Vec::new(),
             shown: Vec::new(),
             shown_dim: 15,
+            shown_behind: false,
         }
     }
 }
@@ -306,6 +314,7 @@ pub fn home() -> PathBuf {
 
 /// Removes converted wallpapers that are no longer on the desktop.
 pub fn clean(s: &Settings) {
+    crate::behind::sweep();
     for entry in std::fs::read_dir(home()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let ours =
@@ -351,6 +360,7 @@ impl Settings {
             format!("opening {}", self.config.opening),
             format!("motion {}", self.config.motion),
             format!("same {}", self.same),
+            format!("behind {}", self.behind),
             format!("opened {}", self.config.opened),
         ];
         lines.extend(self.config.live.map(|on| format!("live {on}")));
@@ -368,6 +378,7 @@ impl Settings {
             lines.push(format!("fps {}", w.fps));
             lines.push(format!("focus {} {}", w.focus.0, w.focus.1));
             lines.push(format!("zoom {}", w.zoom));
+            lines.push(format!("frame {}", w.frame));
             for s in &w.spots {
                 let mut line = format!(
                     "zone {} {} {} {}",
@@ -383,6 +394,7 @@ impl Settings {
             }
         }
         lines.push(format!("shown-dim {}", self.shown_dim));
+        lines.push(format!("shown-behind {}", self.shown_behind));
         for m in &self.shown {
             lines.push(format!("made {}", m.from));
             lines.push(format!("file {}", m.file.display()));
@@ -413,6 +425,8 @@ impl Settings {
                     "motion" => s.config.motion = within(0.0, 2.0)? as usize,
                     "live" => s.config.live = Some(value.parse().ok()?),
                     "same" => s.same = value.parse().ok()?,
+                    "behind" => s.behind = value.parse().ok()?,
+                    "shown-behind" => s.shown_behind = value.parse().ok()?,
                     "opened" => s.config.opened = value.parse().ok()?,
                     "screen" => s.walls.push(Wall {
                         spots: Vec::new(),
@@ -429,6 +443,7 @@ impl Settings {
                             "on" => w.on = value.parse().ok()?,
                             "path" => w.path = value.into(),
                             "shape" => w.shape = within(0.0, 1e4)?,
+                            "frame" => w.frame = within(0.0, 1e6)?,
                             "start" => w.start = within(0.0, 1e6)?,
                             "long" => w.long = within(0.1, MOST_SECTION)?,
                             "zoom" => w.zoom = within(1.0, MOST_ZOOM)?,
@@ -516,6 +531,7 @@ mod tests {
             contrast: 1.25,
             fps: 10,
             focus: (0.25, 1.0),
+            frame: 12.345,
             spots: vec![
                 Spot::default(),
                 Spot {
@@ -545,6 +561,8 @@ mod tests {
                 Made::off(),
             ],
             shown_dim: 30,
+            behind: true,
+            shown_behind: true,
         };
         assert_eq!(Settings::read(&s.write()), s);
     }

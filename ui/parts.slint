@@ -607,8 +607,12 @@ component Hand inherits Rectangle {
     in property <MouseCursor> cursor: ew-resize;
     // Pixels for a second.
     in property <length> second;
+    // Seconds for an arrow key.
+    in property <float> step: 1;
     callback moved(float);
     callback done();
+    // By the keys plus and minus.
+    callback zoom(int);
     accessible-role: slider;
     accessible-label: root.name;
     accessible-value: round(root.value * 10) / 10;
@@ -624,8 +628,10 @@ component Hand inherits Rectangle {
     }
     keys := FocusScope {
         key-pressed(event) => {
-            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.to(root.value + (event.modifiers.shift ? 10 : 1)); return accept; }
-            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.to(root.value - (event.modifiers.shift ? 10 : 1)); return accept; }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.to(root.value + root.step * (event.modifiers.shift ? 10 : 1)); return accept; }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.to(root.value - root.step * (event.modifiers.shift ? 10 : 1)); return accept; }
+            if (event.text == "+" || event.text == "=") { root.zoom(1); return accept; }
+            if (event.text == "-") { root.zoom(-1); return accept; }
             if (event.text == Key.Home) { root.to(0); return accept; }
             if (event.text == Key.End) { root.to(root.high); return accept; }
             reject
@@ -655,6 +661,21 @@ export component Timeline inherits Rectangle {
     in property <float> from;
     in property <float> to;
     in property <float> at;
+    // The part that is shown, 0 long is all; the same for what the pictures show.
+    in property <float> view-from;
+    in property <float> view-long;
+    in property <float> thumbs-from;
+    in property <float> thumbs-long;
+    // Another number above 0 asks the user for a place: the frame blinks, then stays.
+    in property <int> ask;
+    in property <bool> still;
+    property <int> beat;
+    property <float> seen: root.view-long > 0 ? root.view-long : root.length;
+    property <float> drawn: root.thumbs-long > 0 ? root.thumbs-long : root.length;
+    // Notches of the wheel and the time below the pointer.
+    callback zoom(float, float);
+    // By seconds.
+    callback slide(float);
     callback look(float);
     callback set-from(float);
     callback set-to(float);
@@ -662,9 +683,25 @@ export component Timeline inherits Rectangle {
     callback done();
     property <length> end: 12px;
     property <length> room: max(1px, self.width - 2 * end);
-    property <length> second: root.length > 0 ? room / root.length : 0px;
-    pure function place(time: float) -> length { end + time * second }
+    property <length> second: root.seen > 0 ? room / root.seen : 0px;
+    pure function place(time: float) -> length { end + (time - root.view-from) * second }
     height: 62px;
+    changed ask => { root.beat = 0; }
+    // While it plays, the part that is shown follows.
+    changed at => {
+        if (root.view-long > 0 && (root.at < root.view-from || root.at > root.view-from + root.view-long)) {
+            root.slide(root.at - root.view-from - root.view-long / 10);
+        }
+    }
+    // Less than twice a second.
+    Timer { interval: 300ms; running: root.ask > 0 && !root.still && root.beat < 6; triggered => { root.beat += 1; } }
+    if root.ask > 0 && (root.still || mod(root.beat, 2) == 0): Rectangle {
+        x: -6px; y: -6px; width: root.width + 12px; height: root.height + 12px;
+        border-width: 2px;
+        border-color: Ink.accent;
+    }
+    Rectangle {
+    clip: root.view-long > 0;
     strip := Rectangle {
         x: end;
         y: 14px;
@@ -673,26 +710,29 @@ export component Timeline inherits Rectangle {
         clip: true;
         background: Ink.surface;
         for one[i] in root.pictures: Image {
-            x: i * parent.width / root.pictures.length;
-            width: parent.width / root.pictures.length + 1px;
+            x: (root.thumbs-from - root.view-from + i * root.drawn / root.pictures.length) * second;
+            width: root.drawn / root.pictures.length * second + 1px;
             height: 100%;
             source: one;
             image-fit: cover;
         }
-        // What does not play.
-        Rectangle { x: 0px; width: root.from * second; background: Ink.bg.with-alpha(0.72); }
-        Rectangle { x: root.to * second; width: max(0px, parent.width - self.x); background: Ink.bg.with-alpha(0.72); }
+        // What does not play. When a frame is asked for, any will do.
+        if root.ask == 0: Rectangle { x: 0px; width: max(0px, (root.from - root.view-from) * second); background: Ink.bg.with-alpha(0.72); }
+        if root.ask == 0: Rectangle { x: max(0px, (root.to - root.view-from) * second); width: max(0px, parent.width - self.x); background: Ink.bg.with-alpha(0.72); }
         search := TouchArea {
             mouse-cursor: pointer;
-            function follow() { root.look(clamp(self.mouse-x / second, 0, root.length)); }
+            function follow() { root.look(clamp(root.view-from + self.mouse-x / second, 0, root.length)); }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { self.follow(); }
                 if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.done(); }
             }
             moved => { self.follow(); }
             scroll-event(e) => {
-                root.look(clamp(root.at - (e.delta-y + e.delta-x) / 60px, 0, root.length));
-                root.done();
+                if (e.modifiers.shift || e.delta-y == 0px) {
+                    root.slide(-(e.delta-y + e.delta-x) / 60px * root.seen / 10);
+                } else if (second > 0) {
+                    root.zoom(e.delta-y / 60px, root.view-from + self.mouse-x / second);
+                }
                 accept
             }
         }
@@ -708,6 +748,7 @@ export component Timeline inherits Rectangle {
         value: root.from; high: max(0, root.length - (root.to - root.from)); second: second;
         moved(t) => { root.shift(t); }
         done => { root.done(); }
+        zoom(by) => { root.zoom(by, self.value); }
         background: Ink.accent;
         for i in parent.width > 60px ? 3 : 0: Rectangle { x: parent.width / 2 - 7px + i * 6px; y: 4px; width: 3px; height: 4px; background: Ink.bg; }
     }
@@ -720,6 +761,7 @@ export component Timeline inherits Rectangle {
         value: root.from; high: root.length; second: second;
         moved(t) => { root.set-from(t); }
         done => { root.done(); }
+        zoom(by) => { root.zoom(by, self.value); }
         background: Ink.accent;
         Rectangle { width: 2px; height: 18px; background: Ink.bg; }
     }
@@ -730,6 +772,7 @@ export component Timeline inherits Rectangle {
         value: root.to; high: root.length; second: second;
         moved(t) => { root.set-to(t); }
         done => { root.done(); }
+        zoom(by) => { root.zoom(by, self.value); }
         background: Ink.accent;
         Rectangle { width: 2px; height: 18px; background: Ink.bg; }
     }
@@ -739,10 +782,13 @@ export component Timeline inherits Rectangle {
         width: 10px;
         height: 50px;
         name: "Position";
+        step: root.view-long > 0 ? min(1, root.view-long / 30) : 1;
         value: root.at; high: root.length; second: second;
         moved(t) => { root.look(t); }
         done => { root.done(); }
+        zoom(by) => { root.zoom(by, self.value); }
         Rectangle { width: 4px; background: Ink.bg; }
         Rectangle { width: 2px; background: Ink.text; }
+    }
     }
 }

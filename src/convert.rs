@@ -27,8 +27,8 @@ pub const USAGE: &str =
     "lettermural convert FROM TO --screen W H [--size s|m|l] [--set ascii|blocks|dots]
     [--mono | --original | --accent PICK,TOLERANCE,ACCENT[,LEFT,TOP,WIDTH,HEIGHT]]...
     [--contrast N] [--focus X Y] [--zoom N] [--text COLOR] [--background COLOR]
-    [--start SECONDS] [--seconds N] [--fps N] [--at SECONDS]
-  TO.png saves one picture as large as the screen, of a video the one at --at.
+    [--start SECONDS] [--seconds N] [--fps N] [--at SECONDS] [--dim PERCENT]
+  TO.png saves one picture as large as the screen, of a video the one at --at, darkened by --dim.
   Colors as RRGGBB, shares and tolerance from 0 to 1. Up to 8 --accent, the first one wins.";
 
 /// Longest side of the pictures of a film: twice the columns of the smallest
@@ -53,6 +53,8 @@ struct Order {
     fps: u8,
     /// For a PNG: the moment of the video, otherwise the start.
     at: Option<f64>,
+    /// For a PNG: darker by this many percent, as a wallpaper is when it plays.
+    dim: u32,
 }
 
 fn zone(text: &str) -> Option<Zone> {
@@ -90,6 +92,7 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
         seconds: SECTION,
         fps: 15,
         at: None,
+        dim: 0,
     };
     while let Some(arg) = args.next() {
         let mut number = |low: f64, high: f64| {
@@ -112,6 +115,7 @@ fn order(mut args: impl Iterator<Item = String>) -> Option<Order> {
             "--zoom" => o.zoom = number(1.0, MOST_ZOOM)?,
             "--fps" => o.fps = number(1.0, 60.0)? as u8,
             "--at" => o.at = Some(number(0.0, 1e6)?),
+            "--dim" => o.dim = number(0.0, 90.0)? as u32,
             "--mono" => o.look.colors = Colors::Mono,
             "--original" => o.look.colors = Colors::Original,
             "--accent" => {
@@ -204,9 +208,10 @@ fn is_png(path: &Path) -> bool {
 }
 
 /// The characters as pixels, without the part of the grid that sticks out of the screen.
-fn save_png(o: &Order, cols: usize, palette: &Palette, cells: &[Cell], to: &Path) -> Result<u32> {
+fn save_png(o: &Order, cols: usize, palette: Palette, cells: &[Cell], to: &Path) -> Result<u32> {
     let (width, height) = o.screen;
     let ink = o.look.set.ink(o.cell)?;
+    let palette = &preview::dimmed(palette, o.dim);
     let drawing = Drawing {
         cell: o.cell,
         cols,
@@ -267,7 +272,7 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
         let samples = media::picture(&o.from, kind, &|_| want)?;
         let mut painter = painter(std::slice::from_ref(&samples))?;
         if is_png(&o.to) {
-            return save_png(o, cols, &painter.palette(), painter.paint(&samples), to);
+            return save_png(o, cols, painter.palette(), painter.paint(&samples), to);
         }
         let mut writer = Writer::new(to, info, painter.palette())?;
         writer.add(painter.paint(&samples))?;
@@ -298,7 +303,7 @@ fn convert(o: &Order, kind: Kind, card: bool, to: &Path) -> Result<u32> {
         video.seek(at)?;
         video.step(at)?;
         let samples = video.samples(&want)?;
-        return save_png(o, cols, &painter.palette(), painter.paint(&samples), to);
+        return save_png(o, cols, painter.palette(), painter.paint(&samples), to);
     }
     let mut writer = Writer::new(to, info, painter.palette())?;
     video.seek(start)?;
@@ -560,27 +565,47 @@ fn film_of(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
 }
 
-/// `lettermural strip FROM COUNT`: small pictures from the whole length of a video,
-/// for the timeline.
+/// `lettermural strip FROM COUNT [START SECONDS]`: small pictures from a video or a part
+/// of it, for the timeline.
 pub fn strip(args: impl Iterator<Item = String>) -> Result<()> {
     strip_of(args).map_err(plain)
 }
 
 fn strip_of(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let usage = "lettermural strip FROM COUNT";
+    let usage = "lettermural strip FROM COUNT [START SECONDS]";
     let from = PathBuf::from(args.next().ok_or(usage)?);
     let count: i64 = args.next().ok_or(usage)?.parse()?;
+    let part = match (args.next(), args.next()) {
+        (Some(start), Some(long)) => Some((start.parse::<f64>()?, long.parse::<f64>()?)),
+        _ => None,
+    };
     limit()?;
     prepare()?;
     let mut video = opened(&from)?;
     let want = whole(video.size(), STRIP);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     preview::send_size(&mut out, (want.cols * 2, want.rows * 4))?;
+    let (start, long) = part.map_or((0, video.length), |(start, long)| {
+        (
+            (start * SECOND as f64) as i64,
+            (long * SECOND as f64) as i64,
+        )
+    });
+    // Close together, several would show the same key frame. Otherwise that will do, as
+    // it is quick.
+    let exact = part.is_some() && long / count < SECOND / 2;
+    if exact {
+        video.pace = f64::INFINITY;
+        video.seek(start)?;
+    }
     for i in 0..count {
-        let at = video.length / count * i + video.length / count / 2;
-        // The nearest key frame will do, that is quick.
-        video.seek(at)?;
-        if video.step(0)? == Step::New {
+        let at = start + long / count * i + long / count / 2;
+        if !exact {
+            video.seek(at)?;
+        }
+        let found = video.step(if exact { at } else { 0 })?;
+        // Closer than the pictures of the video: the same one again.
+        if found == Step::New || exact {
             let time = at as f64 / SECOND as f64;
             preview::send_picture(&mut out, time, &video.samples(&want)?)?;
         }

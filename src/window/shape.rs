@@ -5,6 +5,9 @@ use super::*;
 /// Seconds of the shortest part of a video that can be chosen.
 const LEAST_SECTION: f64 = 1.0;
 
+/// Seconds the timeline shows at least: single pictures are far enough apart then.
+const LEAST_VIEW: f64 = 1.0;
+
 /// Pixels between the screens when all are shown.
 const BETWEEN: f32 = 8.0;
 
@@ -48,6 +51,14 @@ pub(super) fn cut(what: Cut, time: f64, (from, to): (f64, f64), length: f64) -> 
             (from, to)
         }
     }
+}
+
+/// The part of a video the timeline shows, start and length, after the wheel turned at a
+/// time in it: that time stays where it is.
+pub(super) fn closer((from, long): (f64, f64), by: f64, at: f64, length: f64) -> (f64, f64) {
+    let new = (long / by).clamp(LEAST_VIEW.min(length), length);
+    let from = at - (at - from) / long * new;
+    (from.clamp(0.0, length - new), new)
 }
 
 /// What a press at a place holds of a zone: in each direction -1 for the left or
@@ -139,6 +150,16 @@ mod tests {
         let long = cut(Cut::End, 7000.0, (0.0, 60.0), 7200.0);
         assert_eq!(long, (3400.0, 7000.0));
         assert_eq!(cut(Cut::Start, 3.0, (0.0, 0.5), 0.5), (0.0, 0.5));
+    }
+
+    #[test]
+    fn the_wheel_keeps_the_time_below_the_pointer() {
+        let near = closer((0.0, 100.0), 4.0, 40.0, 100.0);
+        assert_eq!(near, (30.0, 25.0));
+        assert_eq!(closer(near, 0.25, 40.0, 100.0), (0.0, 100.0));
+        // At an end, and never closer than a second or than a shorter video.
+        assert_eq!(closer((0.0, 100.0), 1e6, 100.0, 100.0), (99.0, 1.0));
+        assert_eq!(closer((0.0, 0.5), 9.0, 0.1, 0.5), (0.0, 0.5));
     }
 
     #[test]

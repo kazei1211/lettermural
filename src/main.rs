@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod autostart;
+mod behind;
 mod colors;
 mod convert;
 mod desktop;
@@ -60,6 +61,7 @@ fn main() {
         Some("quit") => play::quit(),
         Some("remove") => play::remove(args.next().as_deref() == Some("--all")),
         Some("lock") => lock::run(args),
+        Some("behind") => behind::run(args),
         Some("look") => convert::look(args),
         Some("film") => convert::film(args),
         Some("strip") => convert::strip(args),
@@ -69,11 +71,12 @@ fn main() {
         Some("screens") => desktop::print_screens(),
         _ => {
             eprintln!(
-                "lettermural\n{}\n{}\nlettermural start | screens | quit | remove [--all]\n{}\n{}",
+                "lettermural\n{}\n{}\nlettermural start | screens | quit | remove [--all]\n{}\n{}\n{}",
                 play::USAGE,
                 convert::USAGE,
                 scene::USAGE,
-                lock::USAGE
+                lock::USAGE,
+                behind::USAGE
             );
             std::process::exit(2);
         }

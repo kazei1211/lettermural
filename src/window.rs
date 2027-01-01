@@ -13,7 +13,7 @@ use crate::settings::{
 use crate::shrink::Crop;
 use crate::tiles::{self, Opening, Place};
 use crate::update::{self, Version};
-use crate::{autostart, desktop, lock, play};
+use crate::{autostart, behind, desktop, lock, play};
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{Key as Pressed, NamedKey};
 use slint::winit_030::winit::window::Theme;
@@ -25,7 +25,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND};
@@ -129,8 +129,16 @@ struct App {
     film: Option<Film>,
     films: u64,
     thumbs: Rc<VecModel<slint::Image>>,
+    /// The number of the newest pictures asked for.
+    strips: Arc<AtomicU64>,
+    /// The part of the video the timeline shows, start and length; length 0 is all of it.
+    view: (f64, f64),
     /// Seconds: the preview stands here instead of playing the section.
     hold: Option<f64>,
+    /// Apply waits for the frames Windows shall show: the screens that are left, and how
+    /// often it asked.
+    picking: Option<Vec<usize>>,
+    asked: i32,
     /// Whether the window is in front; behind others nothing plays.
     front: bool,
     apply: Option<Arc<Work>>,
@@ -301,8 +309,9 @@ impl App {
     fn cut_done(&mut self) {
         let ((from, to), _) = self.section();
         let inside = |t| (from..=to).contains(&t);
-        // Looking outside of the section stands there until it is played again.
-        if self.live() && self.hold.is_some_and(inside) {
+        // Looking outside of the section stands there until it is played again, and a
+        // frame that is being chosen too.
+        if self.picking.is_none() && self.live() && self.hold.is_some_and(inside) {
             self.hold = None;
         }
         self.spread();
@@ -328,6 +337,102 @@ impl App {
     fn is_full(&self) -> bool {
         let ((from, to), length) = self.section();
         from == 0.0 && to >= length.min(MOST_SECTION)
+    }
+
+    /// Shows another part of the video in the timeline.
+    fn show_part(&mut self, view: (f64, f64)) {
+        let view = if view.1 < self.section().1 {
+            view
+        } else {
+            (0.0, 0.0)
+        };
+        if view == self.view || self.film.is_none() {
+            return;
+        }
+        self.view = view;
+        self.show_view();
+        self.draw_strip(Some(self.part()));
+    }
+
+    fn show_view(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_view_from(self.view.0 as f32);
+            ui.set_view_long(self.view.1 as f32);
+        }
+    }
+
+    fn part(&self) -> (f64, f64) {
+        if self.view.1 > 0.0 {
+            self.view
+        } else {
+            (0.0, self.section().1)
+        }
+    }
+
+    fn draw_strip(&mut self, part: Option<(f64, f64)>) {
+        let Some(path) = self.film.as_ref().map(|f| f.path.clone()) else {
+            return;
+        };
+        let latest = self.strips.clone();
+        let number = latest.fetch_add(1, Relaxed) + 1;
+        std::thread::spawn(move || strip(number, &latest, &path, part));
+    }
+
+    /// Plays and stands by turns.
+    fn toggle(&mut self) {
+        if self.picking.is_some() {
+            // Only for this choice: how the preview usually behaves stays.
+            let at = self.ui.upgrade().map(|ui| f64::from(ui.get_at()));
+            self.hold = if self.hold.is_some() { None } else { at };
+        } else {
+            // Also after a look outside of the section.
+            let on = !self.live() || self.hold.is_some();
+            self.s.config.live = Some(on);
+            if on {
+                self.hold = None;
+            }
+        }
+        self.show();
+    }
+
+    /// Whether the file of a screen is a video, also if it was not read yet.
+    fn moves(&self, i: usize) -> bool {
+        match self.source_of(i) {
+            Some(source) => source.length > 0.0,
+            None => is_mp4(&self.s.walls[i].path),
+        }
+    }
+
+    /// Lets the user choose the frame for the first of these screens.
+    fn ask_frame(&mut self, left: Vec<usize>) {
+        let Some(first) = left.first() else { return };
+        (self.now, self.overview, self.zone, self.tool) = (*first, false, 0, 0);
+        self.picking = Some(left);
+        self.asked += 1;
+        self.stand(self.wall().frame);
+        self.load();
+    }
+
+    /// Takes the frame that is seen and goes on with the next screen, or with Apply.
+    fn take_frame(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        self.s.walls[self.now].frame = ui.get_at().into();
+        self.spread();
+        let mut left = self.picking.take().unwrap_or_default();
+        left.retain(|i| *i != self.now);
+        if left.is_empty() {
+            self.hold = None;
+            self.carry_out();
+        } else {
+            self.ask_frame(left);
+        }
+    }
+
+    fn unpick(&mut self) {
+        if self.picking.take().is_some() {
+            self.hold = None;
+            self.show();
+        }
     }
 
     /// Closer or further away; the place below the pointer stays there.
@@ -366,6 +471,7 @@ impl App {
             on: w.on,
             path: w.path.clone(),
             shape: w.shape,
+            frame: w.frame,
             spots: vec![Spot {
                 pick: w.spots[0].pick,
                 ..Default::default()
@@ -396,6 +502,7 @@ impl App {
         };
         self.paper = colors::paper(config.theme, light);
         let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_still(self.motion.still);
         let (p, ink) = (&self.paper, ui.global::<Ink>());
         ink.set_light(light);
         ink.set_accent(slint_color(p.ink));
@@ -469,6 +576,10 @@ impl App {
 
     fn remember(&mut self, name: &'static str) {
         self.trouble = None;
+        // Another wallpaper than the one the frame is chosen for.
+        if ["file", "reset", "same", "used", "behind"].contains(&name) {
+            self.picking = None;
+        }
         if self.last.0 != name || self.last.1.elapsed() > Duration::from_secs(1) {
             if self.past.len() == UNDO_STEPS {
                 self.past.remove(0);
@@ -482,10 +593,12 @@ impl App {
         if let Some(old) = self.past.pop() {
             // What is on the desktop and how the window looks is not undone.
             let (shown, shown_dim) = (self.s.shown.clone(), self.s.shown_dim);
+            self.picking = None;
             self.s = Settings {
                 config: self.s.config.clone(),
                 shown,
                 shown_dim,
+                shown_behind: self.s.shown_behind,
                 ..old
             };
             (self.last.0, self.tool, self.trouble, self.hold) = ("", 0, None, None);
@@ -580,6 +693,7 @@ impl App {
                     repick(&mut spot, source.strongest());
                     let wall = &mut self.s.walls[self.now];
                     (wall.path, wall.start, wall.long) = (key.0.clone(), 0.0, SECTION);
+                    wall.frame = 0.0;
                     (wall.focus, wall.zoom) = ((0.5, 0.5), 1.0);
                     wall.spots = vec![spot];
                     (self.zone, self.tool, self.hold) = (0, 0, None);
@@ -605,26 +719,34 @@ impl App {
     fn play(&mut self) {
         let video = self.source().is_some_and(|s| s.length > 0.0);
         let path = video.then(|| self.wall().path.clone());
-        let ((from, to), _) = self.section();
+        let ((mut from, mut to), length) = self.section();
         if self.film.as_ref().map(|f| &f.path) != path.as_ref() {
-            self.film = None;
+            (self.film, self.view) = (None, (0.0, 0.0));
+            self.show_view();
             if let Some(path) = path {
                 self.films += 1;
                 let number = self.films;
-                self.film = Some(Film::new(number, path.clone(), self.jobs.clone()));
+                self.film = Some(Film::new(number, path, self.jobs.clone()));
                 self.thumbs.set_vec(vec![slint::Image::default(); THUMBS]);
-                std::thread::spawn(move || strip(number, &path));
+                self.draw_strip(None);
                 if let Some(ui) = self.ui.upgrade() {
                     ui.set_at(self.hold.unwrap_or(from) as f32);
+                    ui.set_thumbs_from(0.0);
+                    ui.set_thumbs_long(0.0);
                 }
             }
         }
         // Stands still for a hand that picks a color, and does not compete with
         // the conversion.
         let on = self.front && self.tool != 1 && self.apply.is_none() && !self.waits();
+        // For the wallpaper of Windows any frame will do, not only those of the section.
+        let all = self.picking.is_some();
+        if all {
+            (from, to) = (0.0, length);
+        }
         let wish = match self.hold {
             Some(at) => format!("at {at}"),
-            None if on && self.live() => format!("play {from} {to} {}", self.wall().fps),
+            None if on && (all || self.live()) => format!("play {from} {to} {}", self.wall().fps),
             None => "stop".into(),
         };
         if let Some(film) = &mut self.film {
@@ -673,12 +795,15 @@ impl App {
         ui.set_speed(speed_of(wall.fps) as i32);
         let length = source.as_ref().map_or(0.0, |s| s.length);
         // Its place is kept while a video is read, so that nothing jumps.
-        let comes = |k: &Key| {
-            k.0.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
-        };
+        let comes = |k: &Key| is_mp4(&k.0);
         ui.set_video(length > 0.0 || (self.waits() && self.reading.as_ref().is_some_and(comes)));
-        ui.set_playing(self.live() && self.hold.is_none());
+        ui.set_playing((self.live() || self.picking.is_some()) && self.hold.is_none());
+        ui.set_ask(if self.picking.is_some() {
+            self.asked
+        } else {
+            0
+        });
+        ui.set_behind(self.s.behind);
         ui.set_held(self.hold.is_some());
         let ((from, to), _) = self.section();
         ui.set_length(length as f32);
@@ -731,6 +856,15 @@ impl App {
             String::new()
         } else if let Some(trouble) = &self.trouble {
             trouble.clone()
+        } else if self.picking.is_some() {
+            let on = if self.s.same || self.screens.len() == 1 {
+                String::new()
+            } else {
+                format!(" on screen {}", self.now + 1)
+            };
+            format!(
+                "Choose the frame that Windows shows as its own wallpaper{on}, then press Use this frame."
+            )
         } else if !wall.on {
             let n = self.now + 1;
             if self.is_shown() {
@@ -845,6 +979,7 @@ impl App {
     fn is_shown(&self) -> bool {
         self.s.shown.len() >= self.screens.len()
             && self.s.shown_dim == self.s.dim
+            && self.s.shown_behind == self.s.behind
             && (0..self.screens.len()).all(|i| self.s.shown[i].from == self.origin(i))
     }
 
@@ -1038,6 +1173,11 @@ impl App {
     }
 }
 
+fn is_mp4(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+}
+
 /// The colors of programs in Windows' own settings.
 fn windows_is_light() -> bool {
     let (mut light, mut size) = (0u32, 4u32);
@@ -1214,7 +1354,11 @@ pub fn run(before: Option<u32>) -> Result<()> {
         film: None,
         films: 0,
         thumbs,
+        strips: Arc::default(),
+        view: (0.0, 0.0),
         hold: None,
+        picking: None,
+        asked: 0,
         front: false,
         apply: None,
         trouble: None,
@@ -1345,6 +1489,7 @@ fn connect(ui: &Main) {
                 a.overview = false;
                 a.choose(i as usize);
             } else {
+                a.unpick();
                 (a.overview, a.tool) = (true, 0);
                 a.load();
             }
@@ -1397,17 +1542,33 @@ fn connect(ui: &Main) {
             })
         })
     });
-    ui.on_play(|| {
+    ui.on_play(|| with(App::toggle));
+    ui.on_view_zoom(|notches, at| {
         with(|a| {
-            // Also after a look outside of the section.
-            let on = !a.live() || a.hold.is_some();
-            a.s.config.live = Some(on);
-            if on {
-                a.hold = None;
+            let by = 1.3f64.powf(notches.into());
+            let length = a.section().1;
+            if length > 0.0 {
+                a.show_part(closer(a.part(), by, at.into(), length));
             }
+        })
+    });
+    ui.on_view_shift(|by| {
+        with(|a| {
+            let ((from, long), length) = (a.part(), a.section().1);
+            a.show_part((
+                (from + f64::from(by)).clamp(0.0, (length - long).max(0.0)),
+                long,
+            ));
+        })
+    });
+    ui.on_set_behind(|| {
+        with(|a| {
+            a.remember("behind");
+            a.s.behind = !a.s.behind;
             a.show();
         })
     });
+    ui.on_unpick(|| with(App::unpick));
     ui.on_look_at(|t| {
         with(|a| {
             a.stand(f64::from(t).clamp(0.0, a.section().1));
@@ -1508,6 +1669,7 @@ fn connect(ui: &Main) {
 
 impl App {
     fn choose(&mut self, screen: usize) {
+        self.picking = None;
         (self.now, self.zone, self.tool) = (screen, 0, 0);
         (self.trouble, self.hold, self.last.0) = (None, None, "");
         self.load();

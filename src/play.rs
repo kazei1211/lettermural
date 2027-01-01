@@ -455,7 +455,8 @@ pub fn quit() -> Result<()> {
 }
 
 /// `lettermural remove`, for uninstalling: no wallpaper, no start with Windows,
-/// the old lock screen picture and, with `all`, no settings and converted wallpapers. Only our own files, whatever else lies there.
+/// the old lock screen picture, the old wallpaper of Windows and, with `all`, no settings
+/// and converted wallpapers. Only our own files, whatever else lies there.
 pub fn remove(all: bool) -> Result<()> {
     quit()?;
     autostart::set(false)?;
@@ -464,9 +465,19 @@ pub fn remove(all: bool) -> Result<()> {
     {
         eprintln!("{e}");
     }
+    if crate::behind::kept()
+        && let Err(e) = crate::behind::back()
+    {
+        eprintln!("{e}");
+    }
     if all {
         settings::clean(&Settings::default());
-        for name in ["settings.txt", "settings.txt.part", "lock.txt"] {
+        for name in [
+            "settings.txt",
+            "settings.txt.part",
+            "lock.txt",
+            "behind.txt",
+        ] {
             let _ = std::fs::remove_file(settings::home().join(name));
         }
         // Stays if anything else is in it.

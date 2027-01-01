@@ -37,6 +37,8 @@ For Windows 10 22H2 and 11, 64-bit, from the [latest release](https://github.com
 
 "Save as PNG…" saves what the preview shows as a picture in the size of your screen, without the dimming. Of a video it is the moment you see. "Set as lock screen" puts the same picture on your lock screen, "Put back" brings the old one back. Windows Spotlight ends with that, if it was on there; only Windows' settings bring it back.
 
+Windows shows its own wallpaper whenever Lettermural does not run, for example right after the start. With "Override Windows wallpaper" checked, Apply puts a still picture of yours there. Of a video you choose the frame: the timeline blinks, click or drag on it, Space plays and pauses, the wheel zooms the timeline, and Shift with the wheel moves it. Uncheck it and press Apply, and your old wallpaper is back. A slideshow or Windows Spotlight on the desktop ends with that; only Windows' settings bring it back.
+
 - **Videos:** the timeline below the preview chooses the section that becomes the wallpaper. It plays 15 pictures a second; 30 is smoother and costs more, 10 saves power.
 - **More screens:** "All" shows them as they lie on the desktop. Without the check "Use on screen 2" that screen shows what is behind, usually the wallpaper of Windows. Screens are told apart by their place: after unplugging one, look whether the right one is switched off.
 - **Settings:** light and dark colors, themes, start with Windows, opening and animations. "Back to home" or Esc leads back.
@@ -75,7 +77,8 @@ Found a hole? Please report it privately: "Security" on GitHub, "Report a vulner
 | `play FILE.lpw...` | plays converted files: one per screen, the last one on all others |
 | `frame FILE.lpw NUMBER PICTURE.bmp` | saves one picture of a converted file |
 | `lock PICTURE.png`, `lock --back` | sets a picture as the lock screen; puts the old one back |
-| `remove [--all]` | ends the wallpaper and the start with Windows, and puts the old lock screen picture back; `--all` also deletes settings and converted wallpapers |
+| `behind PICTURE.png ...`, `behind --back` | sets the wallpaper of Windows itself, one picture for each screen (`-` skips one); puts the old ones back |
+| `remove [--all]` | ends the wallpaper and the start with Windows, and puts the old lock screen picture and the old wallpaper of Windows back; `--all` also deletes settings and converted wallpapers |
 
 Options of `convert`:
 

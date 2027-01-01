@@ -86,7 +86,7 @@ fn put(file: &str) -> Result<String> {
         .to_string_lossy())
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 

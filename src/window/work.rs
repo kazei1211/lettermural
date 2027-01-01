@@ -40,6 +40,9 @@ impl App {
     /// Converts what changed, then hands everything to the wallpaper process.
     /// Until the last conversion is done the desktop stays as it is.
     pub(super) fn apply(&mut self) {
+        if self.picking.is_some() && self.source().is_some() {
+            return self.take_frame();
+        }
         if self.apply.is_some() || (self.wall().on && self.source().is_none()) {
             return;
         }
@@ -57,15 +60,33 @@ impl App {
             self.trouble = Some(format!("Screen {} has no picture yet. Choose one.", i + 1));
             return self.show();
         }
+        if self.s.behind {
+            // The same on all screens: one frame for all.
+            let most = if self.s.same { 1 } else { walls.len() };
+            let on = (0..walls.len()).filter(|i| walls[*i].on && self.moves(*i));
+            let ask: Vec<usize> = on.take(most).collect();
+            if !ask.is_empty() {
+                return self.ask_frame(ask);
+            }
+        }
+        self.carry_out();
+    }
+
+    /// Everything is chosen.
+    pub(super) fn carry_out(&mut self) {
+        let walls = &self.s.walls[..self.screens.len()];
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let mut jobs = Vec::new();
+        // What Windows gets as its own wallpaper.
+        let mut order = vec!["behind".to_string()];
         let mut made = Vec::new();
         for (i, wall) in walls.iter().enumerate() {
             if !wall.on {
                 made.push(Made::off());
+                order.push("-".into());
                 continue;
             }
             let from = self.origin(i);
@@ -86,19 +107,38 @@ impl App {
                 jobs.push((i + 1, args));
                 Made { from, file }
             }));
+            if self.s.behind {
+                let file = settings::home().join(format!("behind-{}-{stamp}.png", i + 1));
+                let file = file.to_string_lossy().into_owned();
+                let mut args = vec![
+                    "convert".to_string(),
+                    wall.path.to_string_lossy().into_owned(),
+                    file.clone(),
+                ];
+                args.extend(wall.options(self.screens[i]));
+                // The window counts in f32, which may lie just before the picture.
+                let at = (wall.frame + 0.001).to_string();
+                args.extend(["--dim".into(), self.s.dim.to_string(), "--at".into(), at]);
+                jobs.push((i + 1, args));
+                order.push(file);
+            }
         }
+        if !self.s.behind {
+            order = vec!["behind".into(), "--back".into()];
+        }
+        let order = (self.s.behind || behind::kept()).then_some(order);
         settings::keep_off(&mut made, &self.s.walls);
         let work = Arc::new(Work::default());
         if let Ok(mut state) = work.state.lock() {
             state.1 = "Converting".into();
         }
         (self.apply, self.tool) = (Some(work.clone()), 0);
-        let (dim, screens) = (self.s.dim, self.screens.len());
+        let (dim, behind, screens) = (self.s.dim, self.s.behind, self.screens.len());
         std::thread::spawn(move || {
             let result = std::fs::create_dir_all(settings::home())
                 .map_err(|e| format!("The settings folder cannot be created: {e}"))
                 .and_then(|()| convert(&work, &jobs, screens));
-            later(move |app| app.converted(result, made, dim, work));
+            later(move |app| app.converted(result, made, (dim, behind), order, work));
         });
         self.show();
     }
@@ -107,7 +147,8 @@ impl App {
         &mut self,
         result: std::result::Result<(), String>,
         made: Vec<Made>,
-        dim: u32,
+        (dim, behind): (u32, bool),
+        order: Option<Vec<String>>,
         work: Arc<Work>,
     ) {
         if work.ended.load(Relaxed) || result.is_err() {
@@ -129,10 +170,25 @@ impl App {
         if let Ok(mut state) = work.state.lock() {
             *state = (1.0, "Putting it on the desktop".into());
         }
-        std::thread::spawn(|| {
+        std::thread::spawn(move || {
+            // Lettermural first: it hides the change below it.
             let result = start();
-            later(|app| {
+            let below = order.map_or(Ok(()), |order| {
+                let order: Vec<&str> = order.iter().map(String::as_str).collect();
+                ask(&work, &order, |_| {})
+            });
+            later(move |app| {
                 app.apply = None;
+                let mut result = result;
+                match below {
+                    Ok(()) => {
+                        app.s.shown_behind = behind;
+                        if let Err(e) = app.s.save() {
+                            result = Err(format!("The settings cannot be saved: {e}"));
+                        }
+                    }
+                    Err(e) => result = result.and(Err(e)),
+                }
                 if let Err(e) = result {
                     app.motion.wait = None;
                     app.trouble = Some(e);

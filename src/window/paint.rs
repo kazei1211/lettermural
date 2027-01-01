@@ -117,14 +117,32 @@ impl Reel {
     }
 }
 
-/// Small pictures of the whole video for the timeline.
-pub(super) fn strip(number: u64, path: &Path) -> Option<()> {
-    let args = ["strip", &path.to_string_lossy(), &THUMBS.to_string()];
+/// Small pictures for the timeline: of the whole video, one after the other, or of a part
+/// of it, all at once. Ends as soon as newer ones are wanted.
+pub(super) fn strip(
+    number: u64,
+    latest: &AtomicU64,
+    path: &Path,
+    part: Option<(f64, f64)>,
+) -> Option<()> {
+    let wanted = || latest.load(Relaxed) == number;
+    let (path, count) = (path.to_string_lossy(), THUMBS.to_string());
+    let mut args = vec!["strip", &path, &count];
+    let numbers = part.map(|(from, long)| [from.to_string(), long.to_string()]);
+    if let Some(numbers) = &numbers {
+        // The wheel often turns on.
+        std::thread::sleep(Duration::from_millis(200));
+        args.extend(numbers.iter().map(String::as_str));
+    }
+    if !wanted() {
+        return None;
+    }
     let mut child = program(&args).ok()?.stderr(Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;
     let size = preview::receive_size(&mut out);
-    let mut at = 0;
-    while let Some(size) = size
+    let (mut at, mut all) = (0, Vec::new());
+    while wanted()
+        && let Some(size) = size
         && let Some((_, points)) = preview::receive_picture(&mut out, size)
     {
         let whole = Crop {
@@ -134,12 +152,30 @@ pub(super) fn strip(number: u64, path: &Path) -> Option<()> {
             h: 1.0,
         };
         let rgb = points.original(whole, size);
+        if part.is_some() {
+            all.push(rgb);
+            continue;
+        }
         later(move |app| {
-            if app.film.as_ref().is_some_and(|f| f.number == number) && at < THUMBS {
+            if app.strips.load(Relaxed) == number && at < THUMBS {
                 app.thumbs.set_row_data(at, image(&rgb, size));
             }
         });
         at += 1;
+    }
+    if let (Some(part), Some(size)) = (part, size)
+        && all.len() == THUMBS
+    {
+        later(move |app| {
+            if app.strips.load(Relaxed) == number
+                && let Some(ui) = app.ui.upgrade()
+            {
+                let all: Vec<_> = all.iter().map(|rgb| image(rgb, size)).collect();
+                app.thumbs.set_vec(all);
+                ui.set_thumbs_from(part.0 as f32);
+                ui.set_thumbs_long(part.1 as f32);
+            }
+        });
     }
     let _ = child.kill();
     let _ = child.wait();
