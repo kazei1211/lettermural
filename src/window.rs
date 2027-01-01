@@ -1073,7 +1073,7 @@ fn choose_file(save: Option<String>, then: impl FnOnce(&mut App, PathBuf) + Send
                     let strict = FOS_STRICTFILETYPES;
                     (&FileSaveDialog, w!("PNG picture"), w!("*.png"), strict)
                 } else {
-                    let endings = w!("*.jpg;*.jpeg;*.png;*.mp4");
+                    let endings = w!("*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp;*.mp4");
                     (
                         &FileOpenDialog,
                         w!("Pictures and videos"),

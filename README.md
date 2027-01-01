@@ -6,7 +6,7 @@ Turns your own pictures and videos into ASCII letters, blocks or dots, and plays
 
 ![The Lettermural window: a large preview of a fish drawn in letters, beside it the controls for characters, size and colors](https://lettermural.phamnguyen.dev/app.png)
 
-- **Your files:** JPG, PNG and MP4 (H.264, up to 4K), with a section of up to an hour
+- **Your files:** JPG, PNG, WebP, GIF, BMP and MP4 (H.264, up to 4K), with a section of up to an hour. Moving WebP and GIF show their first picture; WebP needs Microsoft's free "WebP Image Extension", which many PCs already have
 - **Your look:** characters, size, contrast and zoom; no color, the original colors, or one color replaced by another, also only in a part of the picture
 - **Every screen by itself:** its own picture and settings, the same on all, or switched off
 - **Light:** the file is converted once, after that only stored letters are played

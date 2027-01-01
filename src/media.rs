@@ -1,5 +1,6 @@
-//! Reads JPG, PNG and MP4 with what Windows brings along. The kind is decided
-//! by the content, and only the three built-in readers are ever asked.
+//! Reads pictures and MP4 with what Windows brings along, WebP with Microsoft's
+//! extension from the Store. The kind is decided by the content, and only readers
+//! of Microsoft are ever asked.
 
 use crate::shrink::{Shrink, Turn, fill};
 use std::error::Error;
@@ -21,6 +22,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// One second in the time unit of Media Foundation.
 pub const SECOND: i64 = 10_000_000;
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+pub const NO_WEBP: &str = "Windows cannot read WebP yet. Install the free \"WebP Image Extension\" by Microsoft from the Microsoft Store, then choose the file again.";
 const MAX_PIXELS: u64 = 200_000_000;
 /// The most H.264 allows up to level 5.2. Larger ones no card decodes, and the
 /// processor needs more than the allowed memory for them.
@@ -53,6 +55,9 @@ pub struct Samples {
 pub enum Kind {
     Jpeg,
     Png,
+    Webp,
+    Gif,
+    Bmp,
     Mp4,
 }
 
@@ -62,8 +67,11 @@ pub fn kind(path: &Path) -> Result<Kind> {
     match start.as_slice() {
         [0xFF, 0xD8, 0xFF, ..] => Ok(Kind::Jpeg),
         [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => Ok(Kind::Png),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => Ok(Kind::Webp),
+        [b'G', b'I', b'F', b'8', ..] => Ok(Kind::Gif),
+        [b'B', b'M', ..] => Ok(Kind::Bmp),
         [_, _, _, _, b'f', b't', b'y', b'p', ..] => Ok(Kind::Mp4),
-        _ => Err("This is not a JPG, PNG or MP4 file.".into()),
+        _ => Err("This is not a JPG, PNG, WebP, GIF, BMP or MP4 file.".into()),
     }
 }
 
@@ -78,16 +86,29 @@ pub fn cell_light(light: &[f32], cols: usize, rows: usize) -> Vec<f32> {
     out
 }
 
+/// Of moving pictures the first one.
 pub fn picture(path: &Path, kind: Kind, want: &dyn Fn((f64, f64)) -> Want) -> Result<Samples> {
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let format = if kind == Kind::Png {
-            GUID_ContainerFormatPng
-        } else {
-            GUID_ContainerFormatJpeg
+        let format = match kind {
+            Kind::Png => GUID_ContainerFormatPng,
+            Kind::Webp => GUID_ContainerFormatWebp,
+            Kind::Gif => GUID_ContainerFormatGif,
+            Kind::Bmp => GUID_ContainerFormatBmp,
+            Kind::Jpeg | Kind::Mp4 => GUID_ContainerFormatJpeg,
         };
-        let decoder = factory.CreateDecoder(&format, &GUID_VendorMicrosoftBuiltIn)?;
+        // The vendor is only a wish, so what comes back is checked.
+        let of_microsoft = |d: &IWICBitmapDecoder| {
+            let vendor = d.GetDecoderInfo().and_then(|i| i.GetVendorGUID());
+            vendor.is_ok_and(|v| [GUID_VendorMicrosoftBuiltIn, GUID_VendorMicrosoft].contains(&v))
+        };
+        let decoder = match factory.CreateDecoder(&format, &GUID_VendorMicrosoftBuiltIn) {
+            Ok(d) if of_microsoft(&d) => d,
+            _ if kind == Kind::Webp => return Err(NO_WEBP.into()),
+            Ok(_) => return Err("Windows has no reader of its own for this file.".into()),
+            Err(e) => return Err(e.into()),
+        };
         let stream = factory.CreateStream()?;
         stream.InitializeFromFilename(&HSTRING::from(path), GENERIC_READ.0)?;
         decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
@@ -99,7 +120,9 @@ pub fn picture(path: &Path, kind: Kind, want: &dyn Fn((f64, f64)) -> Want) -> Re
         }
         let turn = frame.GetMetadataQueryReader().ok().and_then(|meta| {
             let mut value = PROPVARIANT::default();
+            // The second name finds it in WebP.
             meta.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut value)
+                .or_else(|_| meta.GetMetadataByName(w!("System.Photo.Orientation"), &mut value))
                 .ok()?;
             u16::try_from(&value).ok()
         });

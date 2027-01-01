@@ -202,6 +202,43 @@ fn picture(path: &Path, format: &GUID) {
     }
 }
 
+/// 1 x 1, as WebP.
+const WEBP: &[u8] = b"\x52\x49\x46\x46\x1A\x00\x00\x00\x57\x45\x42\x50\x56\x50\x38\x4C\x0D\x00\x00\x00\x2F\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xFE\x07\x00";
+
+#[test]
+fn bmp_gif_and_webp_are_read() {
+    let file = Temp::new("more");
+    picture(&file.0, &GUID_ContainerFormatBmp);
+    assert_eq!(media::kind(&file.0).unwrap(), Kind::Bmp);
+    let s = media::picture(&file.0, Kind::Bmp, &|_| want(12, 4)).unwrap();
+    assert!(is_red(s.color[0]) && s.light[23] > 0.98);
+
+    // Two pictures of 2 x 1: red and see-through, then all white.
+    let mut gif = b"GIF89a\x02\0\x01\0\x91\0\0\xFF\0\0\0\xFF\0\xFF\xFF\xFF\0\0\0".to_vec();
+    for cells in [b"\x44\x0A", b"\x94\x0A"] {
+        gif.extend(b"\x21\xF9\x04\x01\x0A\0\x01\0\x2C\0\0\0\0\x02\0\x01\0\0\x02\x02");
+        gif.extend(cells);
+        gif.push(0);
+    }
+    gif.push(0x3B);
+    std::fs::write(&file.0, gif).unwrap();
+    assert_eq!(media::kind(&file.0).unwrap(), Kind::Gif);
+    let want = Want {
+        shape: 2.0,
+        ..want(2, 1)
+    };
+    let s = media::picture(&file.0, Kind::Gif, &|_| want).unwrap();
+    assert!(is_red(s.color[0]), "the first picture counts");
+    assert!(s.color[1].iter().all(|v| *v < 0.01), "see-through is black");
+
+    // Windows may lack the reader, then the user has to learn what to do.
+    std::fs::write(&file.0, WEBP).unwrap();
+    assert_eq!(media::kind(&file.0).unwrap(), Kind::Webp);
+    if let Err(e) = media::picture(&file.0, Kind::Webp, &|_| want) {
+        assert_eq!(e.to_string(), media::NO_WEBP);
+    }
+}
+
 #[test]
 fn pictures_keep_colors_transparency_and_direction() {
     let file = Temp::new("picture");
@@ -386,6 +423,9 @@ fn damaged_files_end_with_a_message() {
         with(place(b"avc1"), b"zzzz"),
         b"#EXTM3U\nhttp://localhost/a.mp4\n".to_vec(),
         b"GIF89a      ".to_vec(),
+        b"BM          ".to_vec(),
+        b"RIFF\x04\0\0\0WEBP".to_vec(),
+        WEBP[..30].to_vec(),
         Vec::new(),
     ];
     for (i, bytes) in must_fail.iter().enumerate() {
@@ -404,7 +444,11 @@ fn damaged_files_end_with_a_message() {
         std::fs::write(&from.0, with(at, &[0xFF; 24])).unwrap();
         let _ = safely(&order_for(&from.0, &to.0, "--seconds 1"));
     }
-    for kind in [GUID_ContainerFormatPng, GUID_ContainerFormatJpeg] {
+    for kind in [
+        GUID_ContainerFormatPng,
+        GUID_ContainerFormatJpeg,
+        GUID_ContainerFormatBmp,
+    ] {
         picture(&from.0, &kind);
         let good = std::fs::read(&from.0).unwrap();
         for length in [12, 60, good.len() / 2] {
