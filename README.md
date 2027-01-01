@@ -35,7 +35,7 @@ For Windows 10 22H2 and 11, 64-bit, from the [latest release](https://github.com
 2. Adjust it in the live preview. Drag to choose the visible part, the wheel zooms.
 3. Press Apply. The desktop does not change before that, and afterwards you can close the window.
 
-- **Videos:** the timeline below the preview chooses the section that becomes the wallpaper.
+- **Videos:** the timeline below the preview chooses the section that becomes the wallpaper. It plays 15 pictures a second; 30 is smoother and costs more, 10 saves power.
 - **More screens:** "All" shows them as they lie on the desktop. Without the check "Use on screen 2" that screen shows what is behind, usually the wallpaper of Windows. Screens are told apart by their place: after unplugging one, look whether the right one is switched off.
 - **Settings:** light and dark colors, themes, start with Windows, opening and animations. "Back to home" or Esc leads back.
 - **Tray icon:** a click opens the window; its menu has Pause, Settings and Quit. After Quit the wallpaper of Windows, which is never changed, is visible again.

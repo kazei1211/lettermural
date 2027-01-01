@@ -604,8 +604,8 @@ export component Main inherits Window {
                             Slide { name: "Dimming"; high: 90; step: 5; value: root.dim; moved(v) => { root.set-dim(v); } }
                         }
                         if root.loaded && root.video: VerticalLayout {
-                            Label { text: "Pictures per second"; }
-                            Choice { name: "Pictures per second"; texts: ["15", "10, saves power"]; current: root.speed; chosen(i) => { root.set-speed(i); } }
+                            Label { text: "Pictures per second"; more: "30 is smoother, but costs about twice as much while it plays, and converting takes longer. A video that has fewer pictures itself does not get smoother."; }
+                            Choice { name: "Pictures per second"; texts: ["10, saves power", "15", "30, smoother"]; current: root.speed; chosen(i) => { root.set-speed(i); } }
                         }
                     }
                 }

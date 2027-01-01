@@ -66,6 +66,8 @@ const ACCENTS: [(&str, Rgb); 5] = [
     ("Violet", [0xA6, 0x6C, 0xFF]),
 ];
 const HOME_PAGE: PCWSTR = w!("https://github.com/kazei1211/lettermural");
+/// Pictures a second to choose from.
+const SPEEDS: [u8; 3] = [10, 15, 30];
 /// Pictures in the timeline.
 const THUMBS: usize = 12;
 const UNDO_STEPS: usize = 50;
@@ -91,6 +93,11 @@ fn repick(spot: &mut Spot, pick: Rgb) {
         spot.accent = pick;
     }
     spot.pick = pick;
+}
+
+/// Which of `SPEEDS` is marked; the settings file may hold a number between them.
+fn speed_of(fps: u8) -> usize {
+    SPEEDS.iter().rposition(|s| *s <= fps).unwrap_or(0)
 }
 
 struct App {
@@ -658,7 +665,7 @@ impl App {
         ui.set_mode(wall.mode as i32);
         ui.set_contrast(wall.contrast * 100.0);
         ui.set_dim(self.s.dim as f32);
-        ui.set_speed(i32::from(wall.fps < 15));
+        ui.set_speed(speed_of(wall.fps) as i32);
         let length = source.as_ref().map_or(0.0, |s| s.length);
         // Its place is kept while a video is read, so that nothing jumps.
         let comes = |k: &Key| {
@@ -1350,7 +1357,13 @@ fn connect(ui: &Main) {
     });
     ui.on_set_contrast(|v| with(|a| a.change("contrast", |w, _| w.contrast = v / 100.0)));
     ui.on_set_dim(|v| with(|a| a.change("dim", |_, dim| *dim = v as u32)));
-    ui.on_set_speed(|i| with(|a| a.change("speed", |w, _| w.fps = if i == 0 { 15 } else { 10 })));
+    ui.on_set_speed(|i| {
+        with(|a| {
+            a.change("speed", |w, _| {
+                w.fps = SPEEDS[(i.max(0) as usize).min(SPEEDS.len() - 1)]
+            })
+        })
+    });
     ui.on_play(|| {
         with(|a| {
             // Also after a look outside of the section.
@@ -1493,6 +1506,14 @@ mod tests {
         spot.accent = spot.pick;
         repick(&mut spot, [4, 5, 6]);
         assert_eq!((spot.pick, spot.accent), ([4, 5, 6], [4, 5, 6]));
+    }
+
+    #[test]
+    fn speeds_are_marked_as_chosen() {
+        for (i, fps) in SPEEDS.into_iter().enumerate() {
+            assert_eq!(speed_of(fps), i);
+        }
+        assert_eq!([1, 20, 60].map(speed_of), [0, 1, 2]);
     }
 
     #[test]

@@ -278,6 +278,25 @@ fn whole_way_from_file_to_file() {
     assert!(!PathBuf::from(format!("{}.part", to.0.display())).exists());
 }
 
+/// As fast as the video itself: each picture is asked for at the moment it begins.
+#[test]
+fn full_speed_shows_every_picture_once() {
+    let (from, to) = (Temp::new("fast.mp4"), Temp::new("fast.lpw"));
+    video(&from.0);
+    for start in ["0", "1"] {
+        let more = format!("--fps 30 --original --set blocks --start {start}");
+        let frames = safely(&order_for(&from.0, &to.0, &more)).unwrap();
+        assert_eq!(frames, if start == "0" { 90 } else { 60 });
+        let mut reader = Reader::open(&to.0).unwrap();
+        let mut last = Vec::new();
+        for i in 0..frames {
+            let cells = reader.next().unwrap().to_vec();
+            assert!(cells != last, "start {start}: picture {i} came twice");
+            last = cells;
+        }
+    }
+}
+
 #[test]
 fn damaged_files_end_with_a_message() {
     let (from, to) = (Temp::new("bad.mp4"), Temp::new("bad.lpw"));
